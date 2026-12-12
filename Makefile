@@ -1,0 +1,83 @@
+# Run inside the Rust devShell (direnv, or `nix develop /path/to/shells/rust`).
+
+CARGO       ?= cargo
+WIN_TARGET  ?= x86_64-pc-windows-gnu
+APP         := ca-app
+FRAMES      ?= 120
+WIN_EXE     := target/$(WIN_TARGET)/release/$(APP).exe
+
+.DEFAULT_GOAL := help
+.PHONY: help build release run run-release smoke check fmt fmt-check clippy test test-core \
+        test-script miri ci windows windows-run windows-check dist-windows clean
+
+help: ## Show this help
+	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z_-]+:.*##/ {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+## ---- Build & run ----------------------------------------------------------
+
+build: ## Debug build of the whole workspace
+	$(CARGO) build --workspace
+
+release: ## Optimized native build
+	$(CARGO) build --workspace --release
+
+run: ## Run the viewer (debug)
+	$(CARGO) run -p $(APP)
+
+run-release: ## Run the viewer (optimized)
+	$(CARGO) run -p $(APP) --release
+
+smoke: ## Smoke test: render FRAMES frames (default 120), print stats, exit
+	$(CARGO) run -q -p $(APP) --release -- --frames $(FRAMES)
+
+## ---- Quality ---------------------------------------------------------------
+
+check: ## Fast type-check of all targets
+	$(CARGO) check --workspace --all-targets
+
+fmt: ## Format the code
+	$(CARGO) fmt --all
+
+fmt-check: ## Verify formatting
+	$(CARGO) fmt --all -- --check
+
+clippy: ## Lint (warnings are errors)
+	$(CARGO) clippy --workspace --all-targets -- -D warnings
+
+## ---- Tests -----------------------------------------------------------------
+
+test: ## Run all tests (nextest)
+	$(CARGO) nextest run --workspace
+
+test-core: ## Tests for ca-core only
+	$(CARGO) nextest run -p ca-core
+
+test-script: ## Tests for ca-script only (includes Verification Gate 2)
+	$(CARGO) nextest run -p ca-script
+
+miri: ## UB checks on the headless crates (slow)
+	MIRIFLAGS=-Zmiri-disable-isolation PROPTEST_CASES=16 \
+		$(CARGO) miri nextest run -p ca-core -p ca-script
+
+ci: fmt-check clippy test ## Everything the final gate requires
+
+## ---- Windows cross-build (MinGW, x86_64-pc-windows-gnu) --------------------
+
+windows: ## Cross-compile a release ca-app.exe
+	$(CARGO) build --release --target $(WIN_TARGET) -p $(APP)
+
+windows-check: ## Type-check for Windows only (no linking)
+	$(CARGO) check --workspace --target $(WIN_TARGET)
+
+windows-run: windows ## Build, then run the .exe on the Windows side via WSL interop
+	./$(WIN_EXE)
+
+dist-windows: windows ## Copy the .exe to dist/ (ready to copy to Windows)
+	mkdir -p dist
+	cp $(WIN_EXE) dist/
+
+## ---- Housekeeping ----------------------------------------------------------
+
+clean: ## Remove build output and dist/
+	$(CARGO) clean
+	rm -rf dist
