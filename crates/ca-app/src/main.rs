@@ -60,8 +60,13 @@ fn main() -> Result<()> {
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = app::App::new(opts);
     event_loop.run_app(&mut app)?;
-    match app.take_error() {
+    let result = match app.take_error() {
         Some(e) => Err(e),
         None => Ok(()),
-    }
+    };
+    // Dropping the app stops egui's clipboard thread (smithay-clipboard), which
+    // then races the Wayland connection teardown and can segfault. The process
+    // is about to exit, so skip the drop and let the OS reclaim everything.
+    std::mem::forget(app);
+    result
 }
