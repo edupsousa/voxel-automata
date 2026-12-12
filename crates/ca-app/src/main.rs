@@ -1,3 +1,7 @@
+// Release builds enable `windowed` so double-clicking the .exe opens no console window.
+// Without it (dev builds, `make windows`) the console stays, so --help and --frames print.
+#![cfg_attr(all(windows, feature = "windowed"), windows_subsystem = "windows")]
+
 mod app;
 mod render;
 mod sim_worker;

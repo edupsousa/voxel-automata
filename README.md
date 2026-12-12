@@ -23,6 +23,15 @@ live cell as a voxel. It runs on Linux and Windows.
 
 ![The workbench: grid, seed and slice controls on the left, the 3D view in the middle, the rule editor below, and color and file controls on the right](docs/img/rain.png)
 
+## Download
+
+Get the latest build from the [Releases page](https://github.com/edupsousa/voxel-automata/releases).
+Each archive holds the app, the samples, the README and the license.
+
+- **Windows:** unzip and run `voxel-automata.exe`.
+- **Linux:** `tar xzf` the archive and run `./voxel-automata`. You need a Vulkan driver
+  (or Mesa's software one) and Wayland or X11 on the system.
+
 ## Quick start
 
 **With Nix (recommended).** The repo has a `flake.nix` with the pinned nightly Rust toolchain,

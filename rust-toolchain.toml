@@ -1,0 +1,6 @@
+# Pinned so CI and non-Nix users build with the same compiler. The Nix shell uses fenix
+# (see flake.lock) and ignores this file. Update the date to move to a newer nightly.
+[toolchain]
+channel = "nightly-2026-10-22"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
