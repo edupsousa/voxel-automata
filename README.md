@@ -25,8 +25,12 @@ live cell as a voxel. It runs on Linux and Windows.
 
 ## Quick start
 
-You need the Rust toolchain. The Nix dev shell in `nixos-config/shells/rust` provides it,
-together with the graphics libraries.
+**With Nix (recommended).** The repo has a `flake.nix` with the pinned nightly Rust toolchain,
+the graphics libraries, `cargo-nextest`, `ffmpeg` and the Windows cross-compiler. Run
+`nix develop`, or run `direnv allow` once and the shell loads when you enter the folder.
+
+**Without Nix.** Install a recent nightly Rust and, on Linux, the development packages for
+Wayland or X11, `libxkbcommon`, Vulkan and EGL/GL. `cargo-nextest` is needed for `make test`.
 
 ```sh
 make run-release                                                       # start the workbench
@@ -129,7 +133,7 @@ The window title shows the name of the loaded `.caconf`.
 
 ## Development
 
-Run these inside the Rust dev shell.
+Run these inside the dev shell (`nix develop`).
 
 | Command | What it does |
 |---|---|
