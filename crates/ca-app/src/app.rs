@@ -231,6 +231,7 @@ impl State {
                 .map_err(|e| e.to_string())
                 .and_then(|b| WorkbenchConfig::from_bytes(&b).map_err(|e| e.to_string()))
                 .map_err(|e| anyhow::anyhow!("loading {}: {e}", path.display()))?;
+            s.set_config_title(path);
             s.apply_config(cfg)
                 .map_err(|e| anyhow::anyhow!("applying configuration: {e}"))?;
         }
@@ -306,13 +307,30 @@ impl State {
         );
     }
 
+    /// Shows the current configuration file's name in the window title.
+    fn set_config_title(&self, path: &std::path::Path) {
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        self.window.set_title(&format!("{name} - CA Workbench"));
+    }
+
     fn handle_snap_event(&mut self, ev: SnapEvent) {
         match ev {
             SnapEvent::Cancelled => {}
-            SnapEvent::Saved(p) => self.model.file_message = format!("saved {}", p.display()),
+            SnapEvent::Saved(p) => {
+                self.model.file_message = format!("saved {}", p.display());
+                if p.extension().is_some_and(|e| e == "caconf") {
+                    self.set_config_title(&p);
+                }
+            }
             SnapEvent::Failed(e) => self.model.file_message = e,
             SnapEvent::ConfigLoaded(cfg, path) => match self.apply_config(*cfg) {
-                Ok(()) => self.model.file_message = format!("loaded {}", path.display()),
+                Ok(()) => {
+                    self.model.file_message = format!("loaded {}", path.display());
+                    self.set_config_title(&path);
+                }
                 Err(e) => self.model.file_message = format!("load failed: {e}"),
             },
             SnapEvent::Loaded(snap, path) => match self.apply_snapshot(*snap) {
