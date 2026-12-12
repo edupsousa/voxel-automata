@@ -122,6 +122,7 @@ fn empty_view() -> Arc<GridView> {
         dims,
         BoundaryMode::Toroidal,
         Arc::new(vec![0; 27]),
+        0,
     ))
 }
 
@@ -167,6 +168,7 @@ fn probe_quiescence(ast: &AST) -> Result<bool, ScriptDiagnostic> {
         y: 1,
         z: 1,
         current_state: 0,
+        rng_draws: 0,
     };
     let result = call_step(&engine, ast, ctx).map_err(|e| ScriptDiagnostic::from(&*e))?;
     Ok(result == 0 && !flag.load(Ordering::Relaxed))
@@ -182,6 +184,7 @@ pub fn step_simulation(
         sim.dims(),
         sim.boundary(),
         sim.shared_current(),
+        sim.generation(),
     ));
     let engine = build_engine(view, None);
     let ast = &rule.ast;
@@ -191,6 +194,7 @@ pub fn step_simulation(
             y,
             z,
             current_state: state,
+            rng_draws: 0,
         };
         call_step(&engine, ast, ctx)
             .map(|v| v.clamp(0, i64::from(u8::MAX)) as u8)

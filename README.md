@@ -42,6 +42,9 @@ fn step(ctx) {            // returns the next state, 0..=255
 
 API: `state()`, `x() y() z()`, `neighbor(dx,dy,dz)`, `count_moore(s)`, `count_moore_nonzero()`,
 `count_von_neumann(s)`, `count_moore_2d(s)`, `count_moore_2d_nonzero()`.
+Randomness: `random()` (float in 0..1), `chance(p)` (true with probability p), `random_int(n)` (0..n).
+Draws are reproducible: they depend only on the generation number, the cell and the draw index, so
+Resetting replays the same run and thread timing never matters. Rules that use them skip no dead regions.
 Budget: 5000 operations and 8 call levels per cell; no maps, modules, `eval` or I/O.
 Ctrl+R compiles and applies; a failed edit never interrupts the running rule.
 Rules that read `x()/y()/z()` disable the dead-region skip optimisation.
@@ -49,7 +52,7 @@ Rules that read `x()/y()/z()` disable the dead-region skip optimisation.
 ## Samples
 
 `samples/*.caconf` holds ready-made models: Life variants (Gosper gun, R-pentomino, HighLife,
-Day & Night, Seeds, Maze), Brian's Brain, Wireworld, a cyclic CA, a forest fire, 3D Life,
+Day & Night, Seeds, Maze), Brian's Brain, Wireworld, a cyclic CA, a stochastic forest fire, an epidemic (SIRS) and 3D rain, 3D Life,
 3D Generations rules (crystal growth, clouds, pyroclastic, amoeba) and a 3D flood.
 Open one with "Load .caconf". Regenerate with
 `cargo run -p ca-script --example gen_samples -- samples`.

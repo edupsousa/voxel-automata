@@ -201,13 +201,68 @@ fn cyclic(states: u32, threshold: u32) -> String {
     )
 }
 
-/// Deterministic forest fire (Drossel-Schwabl without randomness, so runs are reproducible):
-/// 1 tree, 2 burning, 0 ash that regrows through states 3..=8 back into a tree.
-const FOREST_FIRE: &str = "// Forest fire: 1 tree, 2 burning, 0 bare ground, 3..8 regrowing ground.\n\
-// Burning trees ignite neighboring trees, burn out into ground, and the ground regrows after\n\
-// a delay, so fire fronts sweep through the forest repeatedly (an excitable medium).\n\
-fn step(ctx) {\n    let s = ctx.state();\n    if s == 2 { 3 }\n    else if s >= 3 { if s >= 8 { 1 } else { s + 1 } }\n    \
-else if s == 1 { if ctx.count_moore_2d(2) > 0 { 2 } else { 1 } }\n    else { 0 }\n}\n";
+/// Drossel-Schwabl forest fire: trees grow with probability p, lightning strikes with f,
+/// fire spreads to all neighbors and burns out in one step.
+const FOREST_FIRE: &str = "// Drossel-Schwabl forest fire. 0 empty, 1 tree, 2 burning.\n\
+// Trees grow with probability P, lightning ignites a tree with probability F,\n\
+// and fire spreads to every neighboring tree. Keep F much smaller than P.\n\
+fn step(ctx) {\n    let P = 0.01;\n    let F = 0.00005;\n    let s = ctx.state();\n    if s == 2 { 0 }\n    \
+else if s == 1 { if ctx.count_moore_2d(2) > 0 || ctx.chance(F) { 2 } else { 1 } }\n    \
+else if ctx.chance(P) { 1 } else { 0 }\n}\n";
+
+/// SIRS epidemic on a lattice: infection spreads from neighbors, recovery gives temporary
+/// immunity that wanes, producing travelling waves.
+const EPIDEMIC: &str = "// SIRS epidemic. 1 susceptible, 2 infected, 3 recovered (immune), 0 empty.\n\
+// Each infected neighbor infects with probability BETA per step; infected recover with\n\
+// probability GAMMA; immunity wanes with probability XI.\n\
+fn step(ctx) {\n    let BETA = 0.18;\n    let GAMMA = 0.2;\n    let XI = 0.04;\n    let s = ctx.state();\n    if s == 1 {\n        let n = ctx.count_moore_2d(2);\n        \
+let i = 0;\n        while i < n { if ctx.chance(BETA) { return 2; } i += 1; }\n        1\n    }\n    \
+else if s == 2 { if ctx.chance(GAMMA) { 3 } else { 2 } }\n    \
+else if s == 3 { if ctx.chance(XI) { 1 } else { 3 } }\n    else { 0 }\n}\n";
+
+/// 3D rain: drops spawn under a cloud slab, fall under gravity and collect as water.
+const RAIN: &str = "// Rain. 0 air, 1 cloud, 2 raindrop, 3 ground, 4 collected water. (Y is up.)\n\
+// Air under a cloud spawns a drop with probability P; drops fall one cell per step and\n\
+// turn into water when they land.\nfn step(ctx) {\n    let P = 0.004;\n    let s = ctx.state();\n    if s == 0 {\n        let above = ctx.neighbor(0, 1, 0);\n        \
+if above == 2 { 2 } else if above == 1 && ctx.chance(P) { 2 } else { 0 }\n    }\n    \
+else if s == 2 {\n        let below = ctx.neighbor(0, -1, 0);\n        \
+if below == 0 { 0 } else if below == 3 || below == 4 { 4 } else { 2 }\n    }\n    else { s }\n}\n";
+
+fn forest_cells(d: GridDimensions) -> Vec<u8> {
+    (0..d.total_cells())
+        .map(|i| u8::from(mix(0xF0E5 ^ i as u64) % 100 < 45))
+        .collect()
+}
+
+fn epidemic_cells(d: GridDimensions) -> Vec<u8> {
+    let mut cells = vec![1u8; d.total_cells()];
+    for dy in 0..4 {
+        for dx in 0..4 {
+            cells[d.linear_index(d.width / 2 + dx, d.height / 2 + dy, 0)] = 2;
+        }
+    }
+    cells
+}
+
+fn rain_cells(d: GridDimensions) -> Vec<u8> {
+    let mut cells = vec![0u8; d.total_cells()];
+    for z in 0..d.depth {
+        for x in 0..d.width {
+            // Uneven ground with a basin, plus a patchy cloud layer near the top.
+            let (fx, fz) = (x as f32, z as f32);
+            let h = 3.0 + 2.0 * (fx * 0.25).sin() * (fz * 0.2).cos();
+            for y in 0..=(h as usize) {
+                cells[d.linear_index(x, y, z)] = 3;
+            }
+            let cloud = (fx * 0.12).sin() + (fz * 0.1).cos() + 0.6 * (fx * 0.05 + fz * 0.07).sin();
+            if cloud > 0.4 {
+                cells[d.linear_index(x, d.height - 3, z)] = 1;
+                cells[d.linear_index(x, d.height - 4, z)] = 1;
+            }
+        }
+    }
+    cells
+}
 
 /// 3D flood fill over terrain: 0 air, 1 water, 2 rock. Water spreads sideways along supported
 /// cells and pours downward, so a source floods basins from the bottom up.
@@ -217,26 +272,6 @@ fn step(ctx) {\n    let s = ctx.state();\n    if s != 0 { return s; }\n    \
 if ctx.neighbor(0, 1, 0) == 1 { return 1; }\n    let below = ctx.neighbor(0, -1, 0);\n    \
 if below == 0 { return 0; }\n    \
 if ctx.neighbor(1, 0, 0) == 1 || ctx.neighbor(-1, 0, 0) == 1 || ctx.neighbor(0, 0, 1) == 1 || ctx.neighbor(0, 0, -1) == 1 { 1 } else { 0 }\n}\n";
-
-fn forest_cells(d: GridDimensions) -> Vec<u8> {
-    let mut cells = vec![0u8; d.total_cells()];
-    for (i, c) in cells.iter_mut().enumerate() {
-        *c = if mix(0xF0E5 ^ i as u64) % 100 < 62 {
-            1
-        } else {
-            0
-        };
-    }
-    // Ignition spots.
-    for &(x, y) in &[(30, 30), (90, 90), (30, 100)] {
-        for dy in 0..3 {
-            for dx in 0..3 {
-                cells[d.linear_index(x + dx, y + dy, 0)] = 2;
-            }
-        }
-    }
-    cells
-}
 
 /// Rolling rock terrain (height from layered sines) with a water source column on one side.
 fn flood_cells(d: GridDimensions) -> Vec<u8> {
@@ -544,27 +579,37 @@ pub fn all() -> Vec<Sample> {
         }),
     });
 
-    let d = dims(140, 140, 1);
+    let d = dims(200, 200, 1);
     out.push(Sample {
         file_name: "forest_fire.caconf",
-        title: "Forest fire",
-        description: "Trees, fire and regrowth (after Drossel-Schwabl, made deterministic). Fire fronts sweep the forest, which regrows behind them.",
+        title: "Forest fire (Drossel-Schwabl)",
+        description: "Stochastic forest fire: trees grow at random, lightning strikes rarely, fire sweeps through dense stands. Self-organises to a critical state with fires of all sizes.",
         config: config(Spec {
             dims: d,
             boundary: BoundaryMode::Toroidal,
             script: FOREST_FIRE.to_string(),
             cells: forest_cells(d),
+            palette: PaletteSettings::Discrete(vec![(1, [0.1, 0.6, 0.15, 1.0]), (2, [1.0, 0.45, 0.05, 1.0])]),
+            tps: 20.0,
+            front: true,
+        }),
+    });
+    let d = dims(180, 180, 1);
+    out.push(Sample {
+        file_name: "epidemic_sirs.caconf",
+        title: "Epidemic (SIRS waves)",
+        description: "Infection spreads from a small outbreak as a ring, leaving immune cells behind; immunity fades and the disease returns in waves.",
+        config: config(Spec {
+            dims: d,
+            boundary: BoundaryMode::Toroidal,
+            script: EPIDEMIC.to_string(),
+            cells: epidemic_cells(d),
             palette: PaletteSettings::Discrete(vec![
-                (1, [0.1, 0.6, 0.15, 1.0]),
-                (2, [1.0, 0.45, 0.05, 1.0]),
-                (3, [0.25, 0.2, 0.15, 1.0]),
-                (4, [0.3, 0.25, 0.15, 1.0]),
-                (5, [0.3, 0.3, 0.15, 1.0]),
-                (6, [0.3, 0.38, 0.15, 1.0]),
-                (7, [0.25, 0.45, 0.15, 1.0]),
-                (8, [0.2, 0.5, 0.15, 1.0]),
+                (1, [0.25, 0.45, 0.8, 1.0]),
+                (2, [0.95, 0.15, 0.15, 1.0]),
+                (3, [0.4, 0.8, 0.45, 1.0]),
             ]),
-            tps: 15.0,
+            tps: 20.0,
             front: true,
         }),
     });
@@ -669,6 +714,26 @@ pub fn all() -> Vec<Sample> {
         }),
     });
 
+    let dr = dims(48, 36, 48);
+    out.push(Sample {
+        file_name: "rain.caconf",
+        title: "3D rain",
+        description: "Patchy clouds release random raindrops that fall and collect on uneven ground.",
+        config: config(Spec {
+            dims: dr,
+            boundary: BoundaryMode::Bounded { border_state: 3 },
+            script: RAIN.to_string(),
+            cells: rain_cells(dr),
+            palette: PaletteSettings::Discrete(vec![
+                (1, [0.85, 0.87, 0.92, 1.0]),
+                (2, [0.4, 0.6, 1.0, 1.0]),
+                (3, [0.4, 0.33, 0.25, 1.0]),
+                (4, [0.15, 0.35, 0.9, 1.0]),
+            ]),
+            tps: 15.0,
+            front: false,
+        }),
+    });
     let df = dims(64, 40, 64);
     out.push(Sample {
         file_name: "flood_terrain.caconf",
@@ -720,5 +785,23 @@ mod tests {
             }
             assert!(sim.count_active() > 0, "{} died immediately", s.file_name);
         }
+    }
+
+    #[test]
+    fn epidemic_spreads_and_leaves_immunity() {
+        let s = all()
+            .into_iter()
+            .find(|s| s.file_name == "epidemic_sirs.caconf")
+            .unwrap();
+        let c = &s.config;
+        let rule = compile_rule(&c.rule_script).unwrap();
+        let mut sim = Simulation::from_cells(c.dims, c.boundary, c.initial_cells.clone()).unwrap();
+        let count = |sim: &Simulation, st: u8| sim.current().iter().filter(|&&v| v == st).count();
+        let before = count(&sim, 2);
+        for _ in 0..40 {
+            step_simulation(&mut sim, &rule).unwrap();
+        }
+        assert!(count(&sim, 2) > before, "infection should spread");
+        assert!(count(&sim, 3) > 0, "recovered cells should appear");
     }
 }

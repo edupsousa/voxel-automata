@@ -302,3 +302,54 @@ fn failed_apply_keeps_previous_rule_running() {
     assert_eq!(sim.get(2, 1, 0), Some(1));
     assert_eq!(sim.get(1, 2, 0), Some(0));
 }
+
+#[test]
+fn random_is_reproducible_bounded_and_varied() {
+    use ca_core::{BoundaryMode, GridDimensions};
+    let dims = GridDimensions {
+        width: 24,
+        height: 24,
+        depth: 1,
+    };
+    let run = || {
+        let rule = compile_rule("fn step(ctx) { if ctx.chance(0.25) { 1 } else { 0 } }").unwrap();
+        let mut sim = Simulation::new(dims, BoundaryMode::Toroidal).unwrap();
+        step_simulation(&mut sim, &rule).unwrap();
+        let first = sim.current().to_vec();
+        step_simulation(&mut sim, &rule).unwrap();
+        (first, sim.current().to_vec())
+    };
+    let (a1, a2) = run();
+    let (b1, b2) = run();
+    assert_eq!(
+        (&a1, &a2),
+        (&b1, &b2),
+        "same inputs must give the same stream"
+    );
+    assert_ne!(a1, a2, "each generation draws a fresh stream");
+    let live = a1.iter().filter(|&&c| c == 1).count() as f64 / a1.len() as f64;
+    assert!((live - 0.25).abs() < 0.06, "chance(0.25) gave {live}");
+}
+
+#[test]
+fn random_helpers_respect_their_ranges() {
+    let rule = compile_rule(
+        "fn step(ctx) { let r = ctx.random(); let k = ctx.random_int(5); \
+         if r >= 0.0 && r < 1.0 && k >= 0 && k < 5 && ctx.random_int(0) == 0 && !ctx.chance(0.0) && ctx.chance(1.0) { 1 } else { 9 } }",
+    )
+    .unwrap();
+    let dims = ca_core::GridDimensions {
+        width: 16,
+        height: 16,
+        depth: 1,
+    };
+    let mut sim = Simulation::new(dims, ca_core::BoundaryMode::Toroidal).unwrap();
+    step_simulation(&mut sim, &rule).unwrap();
+    assert!(sim.current().iter().all(|&c| c == 1));
+}
+
+#[test]
+fn random_rules_are_not_skipped_as_quiescent() {
+    let rule = compile_rule("fn step(ctx) { if ctx.chance(0.5) { 1 } else { 0 } }").unwrap();
+    assert!(!rule.is_quiescent());
+}

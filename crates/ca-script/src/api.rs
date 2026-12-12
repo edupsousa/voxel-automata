@@ -20,6 +20,8 @@ pub struct CellContext {
     pub y: usize,
     pub z: usize,
     pub current_state: u8,
+    /// Number of random draws this cell has made this step (part of the RNG stream position).
+    pub rng_draws: u32,
 }
 
 /// Read-only view of generation `t`.
@@ -28,6 +30,16 @@ pub struct GridView {
     dims: GridDimensions,
     boundary: BoundaryMode<u8>,
     cells: Arc<Vec<u8>>,
+    /// Mixed from the generation number, so every step draws a fresh, reproducible stream.
+    rng_stream: u64,
+}
+
+/// SplitMix64 finalizer.
+fn mix(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
 /// Signature shared by the `ca_core::neighborhood` counters that take a target state.
@@ -42,12 +54,30 @@ fn to_state(v: i64) -> Option<u8> {
 }
 
 impl GridView {
-    pub fn new(dims: GridDimensions, boundary: BoundaryMode<u8>, cells: Arc<Vec<u8>>) -> Self {
+    pub fn new(
+        dims: GridDimensions,
+        boundary: BoundaryMode<u8>,
+        cells: Arc<Vec<u8>>,
+        generation: u64,
+    ) -> Self {
         Self {
             dims,
             boundary,
             cells,
+            rng_stream: mix(generation ^ 0xA5A5_5A5A_1234_5678),
         }
+    }
+
+    /// Uniform in `[0, 1)`; a pure function of (generation, cell, draw index), so runs are
+    /// reproducible and independent of thread scheduling.
+    pub fn random(&self, c: &mut CellContext) -> f64 {
+        let cell = (c.z as u64)
+            .wrapping_mul(0x1_0000_0001)
+            .wrapping_add((c.y as u64) << 20)
+            .wrapping_add(c.x as u64);
+        let h = mix(self.rng_stream ^ mix(cell) ^ u64::from(c.rng_draws).rotate_left(40));
+        c.rng_draws = c.rng_draws.wrapping_add(1);
+        (h >> 11) as f64 / (1u64 << 53) as f64
     }
 
     pub fn neighbor(&self, c: &CellContext, dx: i64, dy: i64, dz: i64) -> i64 {
@@ -94,6 +124,37 @@ pub fn register_api(
     coord!("x", x);
     coord!("y", y);
     coord!("z", z);
+
+    // Randomness makes an empty cell's outcome unpredictable, so it disables the
+    // dead-region skip exactly like position reads do.
+    macro_rules! rng {
+        ($flag:expr) => {
+            if let Some(f) = &$flag {
+                f.store(true, Ordering::Relaxed);
+            }
+        };
+    }
+    let (v, flag) = (Arc::clone(&view), position_flag.clone());
+    engine.register_fn("random", move |c: &mut CellContext| {
+        rng!(flag);
+        v.random(c)
+    });
+    // chance(p): true with probability p (clamped to 0..=1).
+    let (v, flag) = (Arc::clone(&view), position_flag.clone());
+    engine.register_fn("chance", move |c: &mut CellContext, p: f64| {
+        rng!(flag);
+        v.random(c) < p
+    });
+    // random_int(n): uniform integer in 0..n (0 if n <= 0).
+    let (v, flag) = (Arc::clone(&view), position_flag.clone());
+    engine.register_fn("random_int", move |c: &mut CellContext, n: i64| {
+        rng!(flag);
+        if n <= 0 {
+            0
+        } else {
+            ((v.random(c) * n as f64) as i64).min(n - 1)
+        }
+    });
 
     let v = Arc::clone(&view);
     engine.register_fn(
