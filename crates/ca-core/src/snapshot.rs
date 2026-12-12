@@ -64,9 +64,19 @@ pub enum PaletteSettings {
     },
 }
 
+/// Orbit-camera pose, restored with a snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CameraSettings {
+    pub target: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub distance: f32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VisualizationSettings {
     pub palette: PaletteSettings,
+    pub camera: Option<CameraSettings>,
 }
 
 impl Default for VisualizationSettings {
@@ -77,6 +87,7 @@ impl Default for VisualizationSettings {
                 max_state: 255,
                 stops: vec![(0.0, [0.1, 0.4, 1.0, 1.0]), (1.0, [1.0, 0.3, 0.1, 1.0])],
             },
+            camera: None,
         }
     }
 }

@@ -3,6 +3,7 @@
 
 pub mod grid;
 pub mod neighborhood;
+pub mod seed;
 pub mod sim;
 pub mod snapshot;
 
