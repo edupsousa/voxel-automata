@@ -20,7 +20,15 @@ assets/presets    rule templates (.rhai)
 | `make windows` | cross-compile `ca-app.exe` (MinGW) |
 | `make windows-run` | build, then run the `.exe` on Windows via WSL interop |
 
-Smoke-test flags: `--frames N`, `--play`, `--ghosts`, `--load FILE`, `--save FILE`.
+Smoke-test flags: `--frames N`, `--play`, `--ghosts`, `--load FILE`, `--save FILE`,
+`--config FILE`, `--save-config FILE`.
+
+## Files
+
+| Extension | Contains | Loading it |
+|---|---|---|
+| `.caconf` | the whole setup: rule script, grid size and boundary, seed options, speed, colors, camera, slice bounds, view toggles, and the initial (t = 0) state | resets the simulation to that initial state, paused |
+| `.casnap` | one generation: cells, boundary, rule, palette and camera | continues from that generation |
 
 ## Writing rules
 

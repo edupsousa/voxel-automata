@@ -47,6 +47,8 @@ pub struct Frame {
     pub dims: GridDimensions,
     pub cells: Arc<Vec<u8>>,
     pub active: usize,
+    /// State at t = 0 (what Reset restores); shared, never copied.
+    pub initial: Arc<Vec<u8>>,
     /// Duration of the most recent step, in milliseconds.
     pub step_ms: f64,
 }
@@ -121,7 +123,7 @@ impl Drop for SimWorker {
 struct Worker {
     sim: Simulation,
     rule: Option<Arc<CompiledRule>>,
-    initial: Vec<u8>,
+    initial: Arc<Vec<u8>>,
     playing: bool,
     tps: Option<f64>,
     next_due: Instant,
@@ -131,7 +133,7 @@ struct Worker {
 
 impl Worker {
     fn new(sim: Simulation, shared: Arc<Shared>) -> Self {
-        let initial = sim.current().to_vec();
+        let initial = Arc::new(sim.current().to_vec());
         Self {
             sim,
             rule: None,
@@ -152,6 +154,7 @@ impl Worker {
             dims: self.sim.dims(),
             cells: self.sim.shared_current(),
             active: self.sim.count_active(),
+            initial: Arc::clone(&self.initial),
             step_ms,
         };
         if let Ok(mut slot) = self.shared.latest.lock() {
@@ -190,7 +193,7 @@ impl Worker {
 
     /// Replaces the lattice contents and records them as the initial state.
     fn load_cells(&mut self, cells: Vec<u8>) {
-        self.initial = cells.clone();
+        self.initial = Arc::new(cells.clone());
         if self.sim.replace_cells(cells).is_ok() {
             self.sim.set_generation(0);
         }
@@ -207,7 +210,11 @@ impl Worker {
                 self.step();
             }
             Command::ResetToInitial => {
-                if self.sim.replace_cells(self.initial.clone()).is_ok() {
+                if self
+                    .sim
+                    .replace_cells(self.initial.as_ref().clone())
+                    .is_ok()
+                {
                     self.sim.set_generation(0);
                 }
                 self.set_playing(false);
@@ -225,7 +232,7 @@ impl Worker {
             Command::Resize(dims) => match Simulation::new(dims, self.sim.boundary()) {
                 Ok(sim) => {
                     self.sim = sim;
-                    self.initial = self.sim.current().to_vec();
+                    self.initial = Arc::new(self.sim.current().to_vec());
                     self.set_playing(false);
                     self.publish(0.0);
                 }
@@ -237,7 +244,7 @@ impl Worker {
                 cells,
             } => match Simulation::from_cells(dims, boundary, cells) {
                 Ok(sim) => {
-                    self.initial = sim.current().to_vec();
+                    self.initial = Arc::new(sim.current().to_vec());
                     self.sim = sim;
                     self.set_playing(false);
                     self.publish(0.0);
@@ -540,5 +547,29 @@ mod tests {
             back.rule_script.as_deref(),
             Some(presets::LIFE_3D_5766.source)
         );
+    }
+
+    #[test]
+    fn frames_carry_the_initial_state_unchanged_by_stepping() {
+        let w = SimWorker::spawn(D, BoundaryMode::Toroidal).unwrap();
+        w.send(Command::SetRule(life()));
+        w.send(Command::Seed {
+            kind: SeedKind::Random {
+                seed: 2,
+                density_percent: 30.0,
+            },
+            state: 1,
+        });
+        let seeded = latest(&w, 2);
+        assert_eq!(*seeded.initial, *seeded.cells);
+        for _ in 0..4 {
+            w.send(Command::Step);
+        }
+        let later = wait_for(|| w.poll_frame().filter(|f| f.generation == 4));
+        assert_eq!(
+            *later.initial, *seeded.cells,
+            "initial state must survive stepping"
+        );
+        assert_ne!(*later.cells, *seeded.cells);
     }
 }

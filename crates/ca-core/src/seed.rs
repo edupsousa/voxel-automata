@@ -4,8 +4,9 @@
 //! result never depends on iteration order or thread count.
 
 use crate::grid::GridDimensions;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Style {
     /// Every cell of the shape.
     Solid,
@@ -25,6 +26,69 @@ pub enum SeedKind {
     Sphere { radius: f64, style: Style },
     /// A single cell at `(W/2, H/2, D/2)` (integer division).
     Point,
+}
+
+/// Which generator the seeding UI has selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SeedShape {
+    Random,
+    Box,
+    Sphere,
+    Point,
+    Clear,
+}
+
+/// Every seeding option the workbench exposes; persisted in configuration files.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SeedParams {
+    pub shape: SeedShape,
+    pub rng_seed: u64,
+    pub density_percent: f32,
+    pub box_size: [usize; 3],
+    pub radius: f32,
+    pub wireframe: bool,
+    /// State written into live cells.
+    pub state: u8,
+}
+
+impl Default for SeedParams {
+    fn default() -> Self {
+        Self {
+            shape: SeedShape::Random,
+            rng_seed: 1,
+            density_percent: 15.0,
+            box_size: [8, 8, 8],
+            radius: 8.0,
+            wireframe: false,
+            state: 1,
+        }
+    }
+}
+
+impl SeedParams {
+    pub fn kind(&self) -> SeedKind {
+        let style = if self.wireframe {
+            Style::Wireframe
+        } else {
+            Style::Solid
+        };
+        match self.shape {
+            SeedShape::Random => SeedKind::Random {
+                seed: self.rng_seed,
+                density_percent: f64::from(self.density_percent),
+            },
+            SeedShape::Box => SeedKind::Box {
+                size: self.box_size,
+                style,
+            },
+            SeedShape::Sphere => SeedKind::Sphere {
+                radius: f64::from(self.radius),
+                style,
+            },
+            SeedShape::Point => SeedKind::Point,
+            SeedShape::Clear => SeedKind::Clear,
+        }
+    }
 }
 
 /// SplitMix64 finalizer: a fast, well-mixed 64-bit hash.

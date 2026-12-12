@@ -10,12 +10,15 @@ const USAGE: &str = "\
 ca-workbench (Phase 3 viewer)
 
 USAGE: ca-app [--frames N] [--play] [--ghosts] [--load FILE] [--save FILE]
+               [--config FILE] [--save-config FILE]
 
   --frames N   render N frames, print a summary line, and exit (smoke test)
   --play       start with the simulation running
   --ghosts     start with the toroidal ghost layer shown
   --load FILE  load a .casnap at startup
   --save FILE  write a .casnap when --frames completes
+  --config FILE       load a .caconf (full workbench setup) at startup
+  --save-config FILE  write a .caconf when --frames completes
 
 KEYS: 1 isometric  2 front (XY)  3 top (XZ)  4 side (ZY)  F frame
       Space play/pause  N single step  R reset to initial state
@@ -33,6 +36,10 @@ fn parse_args() -> Result<app::Options, String> {
             "--play" => opts.start_playing = true,
             "--ghosts" => opts.show_ghosts = true,
             "--load" => opts.load = Some(args.next().ok_or("--load needs a path")?.into()),
+            "--config" => opts.config = Some(args.next().ok_or("--config needs a path")?.into()),
+            "--save-config" => {
+                opts.save_config = Some(args.next().ok_or("--save-config needs a path")?.into());
+            }
             "--save" => opts.save = Some(args.next().ok_or("--save needs a path")?.into()),
             "-h" | "--help" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown argument: {other}\n\n{USAGE}")),

@@ -4,11 +4,12 @@ use crate::render::camera::{Camera, ViewPreset};
 use crate::render::context::GpuContext;
 use crate::render::gui::Gui;
 use crate::render::palette::ColorMappingStrategy;
-use crate::render::voxel::{build_ghost_instances, build_instances};
+use crate::render::voxel::{ClipBounds, build_ghost_instances, build_instances};
 use crate::render::{Renderer, Viewport};
 use crate::sim_worker::{Command, Frame, SimWorker};
 use crate::ui::{Action, Metrics, UiModel};
 use anyhow::{Context, Result};
+use ca_core::config::WorkbenchConfig;
 use ca_core::snapshot::{CameraSettings, Cells, PaletteSettings, Snapshot, VisualizationSettings};
 use ca_core::{BoundaryMode, GridDimensions};
 use ca_script::engine::RuleSlot;
@@ -39,6 +40,10 @@ pub struct Options {
     pub load: Option<PathBuf>,
     /// Snapshot to write when `max_frames` is reached.
     pub save: Option<PathBuf>,
+    /// Configuration to load at startup.
+    pub config: Option<PathBuf>,
+    /// Configuration to write when `max_frames` is reached.
+    pub save_config: Option<PathBuf>,
 }
 
 pub struct App {
@@ -73,6 +78,7 @@ struct Pointer {
 enum SnapEvent {
     Saved(PathBuf),
     Loaded(Box<Snapshot>, PathBuf),
+    ConfigLoaded(Box<WorkbenchConfig>, PathBuf),
     Cancelled,
     Failed(String),
 }
@@ -91,6 +97,8 @@ struct State {
     known_dims: GridDimensions,
     /// Set when a snapshot supplied the camera, so resizing does not re-frame over it.
     keep_camera_on_resize: bool,
+    /// Slice bounds from a loaded configuration, applied once its lattice size takes effect.
+    pending_clip: Option<ClipBounds>,
     last_step_ms: f64,
     pointer: Pointer,
     snap_tx: Sender<SnapEvent>,
@@ -99,6 +107,53 @@ struct State {
     fps_frames: u32,
     fps_since: Instant,
     fps: f64,
+}
+
+/// Shows a save dialog, then serializes and writes the file, all off the render thread.
+fn spawn_save(
+    tx: Sender<SnapEvent>,
+    filter_name: &'static str,
+    ext: &'static str,
+    default_name: &'static str,
+    make_bytes: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(filter_name, &[ext])
+            .set_file_name(default_name)
+            .save_file()
+        else {
+            let _ = tx.send(SnapEvent::Cancelled);
+            return;
+        };
+        let result = make_bytes().and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string()));
+        let _ = tx.send(match result {
+            Ok(()) => SnapEvent::Saved(path),
+            Err(e) => SnapEvent::Failed(format!("save failed: {e}")),
+        });
+    });
+}
+
+/// Shows an open dialog, then reads and parses the file, all off the render thread.
+fn spawn_load(
+    tx: Sender<SnapEvent>,
+    filter_name: &'static str,
+    ext: &'static str,
+    parse: impl FnOnce(&[u8], PathBuf) -> Result<SnapEvent, String> + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(filter_name, &[ext])
+            .pick_file()
+        else {
+            let _ = tx.send(SnapEvent::Cancelled);
+            return;
+        };
+        let result = std::fs::read(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|b| parse(&b, path));
+        let _ = tx.send(result.unwrap_or_else(|e| SnapEvent::Failed(format!("load failed: {e}"))));
+    });
 }
 
 fn extent(d: GridDimensions) -> Vec3 {
@@ -145,6 +200,7 @@ impl State {
             last_version: 0,
             known_dims: dims,
             keep_camera_on_resize: false,
+            pending_clip: None,
             last_step_ms: 0.0,
             pointer: Pointer::default(),
             snap_tx,
@@ -169,6 +225,14 @@ impl State {
                 .map_err(|e| anyhow::anyhow!("loading {}: {e}", path.display()))?;
             s.apply_snapshot(snap)
                 .map_err(|e| anyhow::anyhow!("applying snapshot: {e}"))?;
+        }
+        if let Some(path) = &opts.config {
+            let cfg = std::fs::read(path)
+                .map_err(|e| e.to_string())
+                .and_then(|b| WorkbenchConfig::from_bytes(&b).map_err(|e| e.to_string()))
+                .map_err(|e| anyhow::anyhow!("loading {}: {e}", path.display()))?;
+            s.apply_config(cfg)
+                .map_err(|e| anyhow::anyhow!("applying configuration: {e}"))?;
         }
         if opts.start_playing {
             s.worker.send(Command::Play(true));
@@ -210,71 +274,50 @@ impl State {
             rule_script: self.rule.active().map(|r| r.source().to_string()),
             visualization: VisualizationSettings {
                 palette: PaletteSettings::from(&self.model.colors.strategy()),
-                camera: Some(CameraSettings {
-                    target: self.camera.target.to_array(),
-                    yaw: self.camera.yaw,
-                    pitch: self.camera.pitch,
-                    distance: self.camera.distance,
-                }),
+                camera: Some(self.camera_settings()),
             },
         })
     }
 
     fn save_snapshot(&mut self) {
         let Some(snap) = self.current_snapshot() else {
-            self.model.snapshot_message = "nothing to save yet".into();
+            self.model.file_message = "nothing to save yet".into();
             return;
         };
-        let tx = self.snap_tx.clone();
-        // Dialog, compression and file I/O all happen off the render thread.
-        std::thread::spawn(move || {
-            let Some(path) = rfd::FileDialog::new()
-                .add_filter("CA snapshot", &["casnap"])
-                .set_file_name(DEFAULT_SNAPSHOT_NAME)
-                .save_file()
-            else {
-                let _ = tx.send(SnapEvent::Cancelled);
-                return;
-            };
-            let result = snap
-                .to_bytes()
-                .map_err(|e| e.to_string())
-                .and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string()));
-            let _ = tx.send(match result {
-                Ok(()) => SnapEvent::Saved(path),
-                Err(e) => SnapEvent::Failed(format!("save failed: {e}")),
-            });
-        });
+        spawn_save(
+            self.snap_tx.clone(),
+            "CA snapshot",
+            "casnap",
+            DEFAULT_SNAPSHOT_NAME,
+            move || snap.to_bytes().map_err(|e| e.to_string()),
+        );
     }
 
     fn load_snapshot(&mut self) {
-        let tx = self.snap_tx.clone();
-        std::thread::spawn(move || {
-            let Some(path) = rfd::FileDialog::new()
-                .add_filter("CA snapshot", &["casnap"])
-                .pick_file()
-            else {
-                let _ = tx.send(SnapEvent::Cancelled);
-                return;
-            };
-            let result = std::fs::read(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|b| Snapshot::from_bytes(&b).map_err(|e| e.to_string()));
-            let _ = tx.send(match result {
-                Ok(s) => SnapEvent::Loaded(Box::new(s), path),
-                Err(e) => SnapEvent::Failed(format!("load failed: {e}")),
-            });
-        });
+        spawn_load(
+            self.snap_tx.clone(),
+            "CA snapshot",
+            "casnap",
+            |bytes, path| {
+                Snapshot::from_bytes(bytes)
+                    .map(|s| SnapEvent::Loaded(Box::new(s), path))
+                    .map_err(|e| e.to_string())
+            },
+        );
     }
 
     fn handle_snap_event(&mut self, ev: SnapEvent) {
         match ev {
             SnapEvent::Cancelled => {}
-            SnapEvent::Saved(p) => self.model.snapshot_message = format!("saved {}", p.display()),
-            SnapEvent::Failed(e) => self.model.snapshot_message = e,
+            SnapEvent::Saved(p) => self.model.file_message = format!("saved {}", p.display()),
+            SnapEvent::Failed(e) => self.model.file_message = e,
+            SnapEvent::ConfigLoaded(cfg, path) => match self.apply_config(*cfg) {
+                Ok(()) => self.model.file_message = format!("loaded {}", path.display()),
+                Err(e) => self.model.file_message = format!("load failed: {e}"),
+            },
             SnapEvent::Loaded(snap, path) => match self.apply_snapshot(*snap) {
-                Ok(()) => self.model.snapshot_message = format!("loaded {}", path.display()),
-                Err(e) => self.model.snapshot_message = format!("load failed: {e}"),
+                Ok(()) => self.model.file_message = format!("loaded {}", path.display()),
+                Err(e) => self.model.file_message = format!("load failed: {e}"),
             },
         }
     }
@@ -317,6 +360,127 @@ impl State {
         Ok(())
     }
 
+    // ---- Configurations ----
+
+    fn current_config(&self) -> Option<WorkbenchConfig> {
+        let frame = self.frame.as_ref()?;
+        let m = &self.model;
+        Some(WorkbenchConfig {
+            dims: frame.dims,
+            boundary: m.boundary(),
+            rule_script: m.script.clone(),
+            seed: m.seed.clone(),
+            tps: m.tps,
+            uncapped: m.uncapped,
+            palette: PaletteSettings::from(&m.colors.strategy()),
+            camera: Some(self.camera_settings()),
+            clip_min: m.clip.min.map(|v| u32::try_from(v).unwrap_or(u32::MAX)),
+            clip_max: m.clip.max.map(|v| u32::try_from(v).unwrap_or(u32::MAX)),
+            show_ghosts: m.show_ghosts,
+            show_bounding_box: m.show_bounding_box,
+            initial_cells: frame.initial.as_ref().clone(),
+        })
+    }
+
+    fn camera_settings(&self) -> CameraSettings {
+        CameraSettings {
+            target: self.camera.target.to_array(),
+            yaw: self.camera.yaw,
+            pitch: self.camera.pitch,
+            distance: self.camera.distance,
+        }
+    }
+
+    /// Restores a whole setup. The simulation returns to the configuration's initial state,
+    /// paused at generation 0.
+    fn apply_config(&mut self, c: WorkbenchConfig) -> Result<(), String> {
+        let d = c.dims;
+        if d.checked_total_cells() != Some(c.initial_cells.len()) {
+            return Err("initial state does not match the lattice size".into());
+        }
+        let m = &mut self.model;
+        m.tps = if c.tps.is_finite() {
+            c.tps.clamp(1.0, 240.0)
+        } else {
+            30.0
+        };
+        m.uncapped = c.uncapped;
+        m.seed = c.seed;
+        match c.boundary {
+            BoundaryMode::Toroidal => m.toroidal = true,
+            BoundaryMode::Bounded { border_state } => {
+                m.toroidal = false;
+                m.border_state = border_state;
+            }
+        }
+        m.colors.load(&ColorMappingStrategy::from(&c.palette));
+        m.show_ghosts = c.show_ghosts;
+        m.show_bounding_box = c.show_bounding_box;
+        m.visuals_dirty = true;
+        if let Some(cam) = c.camera {
+            self.camera.target = Vec3::from(cam.target);
+            self.camera.yaw = cam.yaw;
+            self.camera.pitch = cam.pitch;
+            self.camera.distance = cam.distance;
+            self.keep_camera_on_resize = true;
+        }
+
+        // Slice bounds, clamped to the lattice they will apply to.
+        let top = [d.width, d.height, d.depth].map(|n| n.saturating_sub(1));
+        let mut clip = ClipBounds {
+            min: [0; 3],
+            max: top,
+        };
+        for a in 0..3 {
+            clip.max[a] = (c.clip_max[a] as usize).min(top[a]);
+            clip.min[a] = (c.clip_min[a] as usize).min(clip.max[a]);
+        }
+        if d == self.known_dims {
+            self.model.clip = clip;
+        } else {
+            self.pending_clip = Some(clip);
+        }
+
+        self.worker.send(Command::SetTps(
+            (!self.model.uncapped).then_some(f64::from(self.model.tps)),
+        ));
+        self.model.script = c.rule_script;
+        self.apply_rule();
+        self.worker.send(Command::Load {
+            dims: d,
+            boundary: self.model.boundary(),
+            cells: c.initial_cells,
+        });
+        Ok(())
+    }
+
+    fn save_config(&mut self) {
+        let Some(cfg) = self.current_config() else {
+            self.model.file_message = "nothing to save yet".into();
+            return;
+        };
+        spawn_save(
+            self.snap_tx.clone(),
+            "Workbench configuration",
+            "caconf",
+            "workbench.caconf",
+            move || cfg.to_bytes().map_err(|e| e.to_string()),
+        );
+    }
+
+    fn load_config(&mut self) {
+        spawn_load(
+            self.snap_tx.clone(),
+            "Workbench configuration",
+            "caconf",
+            |bytes, path| {
+                WorkbenchConfig::from_bytes(bytes)
+                    .map(|c| SnapEvent::ConfigLoaded(Box::new(c), path))
+                    .map_err(|e| e.to_string())
+            },
+        );
+    }
+
     // ---- Actions from the UI ----
 
     fn perform(&mut self, action: Action) {
@@ -350,6 +514,8 @@ impl State {
                 .send(Command::SetBoundary(self.model.boundary())),
             Action::CameraPreset(p) => self.camera.apply_preset(p),
             Action::FrameCamera => self.camera.frame(extent(self.model.dims)),
+            Action::SaveConfig => self.save_config(),
+            Action::LoadConfig => self.load_config(),
             Action::SaveSnapshot => self.save_snapshot(),
             Action::LoadSnapshot => self.load_snapshot(),
         }
@@ -420,6 +586,9 @@ impl State {
                     self.camera.frame(extent(frame.dims));
                 }
                 self.keep_camera_on_resize = false;
+                if let Some(clip) = self.pending_clip.take() {
+                    self.model.clip = clip;
+                }
             }
             self.frame = Some(frame);
         }
@@ -600,6 +769,16 @@ impl ApplicationHandler for App {
                             .current_snapshot()
                             .ok_or_else(|| "no frame to save".to_string())
                             .and_then(|snap| snap.to_bytes().map_err(|e| e.to_string()))
+                            .and_then(|b| std::fs::write(path, b).map_err(|e| e.to_string()));
+                        if let Err(e) = saved {
+                            self.error = Some(anyhow::anyhow!("saving {}: {e}", path.display()));
+                        }
+                    }
+                    if let Some(path) = &self.opts.save_config {
+                        let saved = s
+                            .current_config()
+                            .ok_or_else(|| "no frame to save".to_string())
+                            .and_then(|c| c.to_bytes().map_err(|e| e.to_string()))
                             .and_then(|b| std::fs::write(path, b).map_err(|e| e.to_string()));
                         if let Err(e) = saved {
                             self.error = Some(anyhow::anyhow!("saving {}: {e}", path.display()));

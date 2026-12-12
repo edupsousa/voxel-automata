@@ -187,8 +187,20 @@ pub fn active_state(ui: &mut Ui, metrics: &Metrics) {
     ));
 }
 
-pub fn snapshots(ui: &mut Ui, m: &mut UiModel, out: &mut Vec<Action>) {
+pub fn files(ui: &mut Ui, m: &mut UiModel, out: &mut Vec<Action>) {
+    ui.heading("Configuration");
+    ui.small("Rule, grid, seed, speed, colors, camera, view and the initial state.");
+    ui.horizontal(|ui| {
+        if ui.button("Save .caconf").clicked() {
+            out.push(Action::SaveConfig);
+        }
+        if ui.button("Load .caconf").clicked() {
+            out.push(Action::LoadConfig);
+        }
+    });
+    ui.add_space(6.0);
     ui.heading("Snapshots");
+    ui.small("The current generation only.");
     ui.horizontal(|ui| {
         if ui.button("Save .casnap").clicked() {
             out.push(Action::SaveSnapshot);
@@ -197,7 +209,7 @@ pub fn snapshots(ui: &mut Ui, m: &mut UiModel, out: &mut Vec<Action>) {
             out.push(Action::LoadSnapshot);
         }
     });
-    if !m.snapshot_message.is_empty() {
-        ui.small(&m.snapshot_message);
+    if !m.file_message.is_empty() {
+        ui.small(&m.file_message);
     }
 }

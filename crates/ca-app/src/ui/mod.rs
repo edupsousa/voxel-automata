@@ -12,7 +12,7 @@ use crate::render::camera::ViewPreset;
 use crate::render::palette::ColorMappingStrategy;
 use crate::render::voxel::ClipBounds;
 use ca_core::GridDimensions;
-use ca_core::seed::{SeedKind, Style};
+pub use ca_core::seed::{SeedParams, SeedShape};
 use ca_script::engine::ScriptDiagnostic;
 use egui::{Panel, Rect};
 
@@ -46,66 +46,8 @@ pub enum Action {
     FrameCamera,
     SaveSnapshot,
     LoadSnapshot,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SeedShape {
-    Random,
-    Box,
-    Sphere,
-    Point,
-    Clear,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct SeedParams {
-    pub shape: SeedShape,
-    pub rng_seed: u64,
-    pub density_percent: f32,
-    pub box_size: [usize; 3],
-    pub radius: f32,
-    pub wireframe: bool,
-    pub state: u8,
-}
-
-impl Default for SeedParams {
-    fn default() -> Self {
-        Self {
-            shape: SeedShape::Random,
-            rng_seed: 1,
-            density_percent: 15.0,
-            box_size: [8, 8, 8],
-            radius: 8.0,
-            wireframe: false,
-            state: 1,
-        }
-    }
-}
-
-impl SeedParams {
-    pub fn kind(&self) -> SeedKind {
-        let style = if self.wireframe {
-            Style::Wireframe
-        } else {
-            Style::Solid
-        };
-        match self.shape {
-            SeedShape::Random => SeedKind::Random {
-                seed: self.rng_seed,
-                density_percent: f64::from(self.density_percent),
-            },
-            SeedShape::Box => SeedKind::Box {
-                size: self.box_size,
-                style,
-            },
-            SeedShape::Sphere => SeedKind::Sphere {
-                radius: f64::from(self.radius),
-                style,
-            },
-            SeedShape::Point => SeedKind::Point,
-            SeedShape::Clear => SeedKind::Clear,
-        }
-    }
+    SaveConfig,
+    LoadConfig,
 }
 
 pub struct UiModel {
@@ -131,7 +73,7 @@ pub struct UiModel {
     pub diagnostic: Option<ScriptDiagnostic>,
     pub rule_status: String,
     // Misc
-    pub snapshot_message: String,
+    pub file_message: String,
     pub runtime_error: Option<String>,
     /// Remaining area for the 3D scene, in egui points. Updated by [`UiModel::draw`].
     pub viewport: Rect,
@@ -157,7 +99,7 @@ impl UiModel {
             preset_index: 0,
             diagnostic: None,
             rule_status: String::new(),
-            snapshot_message: String::new(),
+            file_message: String::new(),
             runtime_error: None,
             viewport: Rect::NOTHING,
             visuals_dirty: true,
@@ -203,7 +145,7 @@ impl UiModel {
                 ui.separator();
                 colors::draw(ui, self);
                 ui.separator();
-                controls::snapshots(ui, self, &mut actions);
+                controls::files(ui, self, &mut actions);
             });
         });
         Panel::bottom("editor")

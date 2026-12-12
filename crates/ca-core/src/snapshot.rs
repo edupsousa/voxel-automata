@@ -10,6 +10,36 @@ pub const MAGIC: &[u8; 6] = b"CASNAP";
 pub const FORMAT_VERSION: u16 = 1;
 const HEADER_LEN: usize = MAGIC.len() + 2;
 const ZSTD_LEVEL: i32 = 3;
+/// Upper bound on decoded cell bytes, so a hostile header cannot demand absurd memory.
+pub(crate) const MAX_CELL_BYTES: usize = 1 << 30;
+
+pub(crate) fn compress_bytes(raw: &[u8]) -> Result<Vec<u8>, SnapshotError> {
+    Ok(zstd::bulk::compress(raw, ZSTD_LEVEL)?)
+}
+
+/// Decompresses exactly `expected` bytes, allocating only as data actually appears.
+pub(crate) fn decompress_exact(
+    compressed: &[u8],
+    expected: usize,
+) -> Result<Vec<u8>, SnapshotError> {
+    use std::io::Read;
+    if expected > MAX_CELL_BYTES {
+        return Err(SnapshotError::LengthMismatch {
+            expected: MAX_CELL_BYTES,
+            actual: expected,
+        });
+    }
+    let mut out = Vec::new();
+    let mut decoder = zstd::stream::read::Decoder::new(compressed)?.take(expected as u64 + 1);
+    decoder.read_to_end(&mut out)?;
+    if out.len() != expected {
+        return Err(SnapshotError::LengthMismatch {
+            expected,
+            actual: out.len(),
+        });
+    }
+    Ok(out)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CellWidth {
@@ -103,7 +133,7 @@ pub struct Snapshot {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SnapshotError {
-    #[error("not a .casnap file (bad magic)")]
+    #[error("not a recognized workbench file (bad magic)")]
     BadMagic,
     #[error("unsupported snapshot version {0} (this build reads {FORMAT_VERSION})")]
     UnsupportedVersion(u16),
@@ -162,7 +192,7 @@ impl Snapshot {
             depth: to_u32(d.depth)?,
             cell_width: self.cells.width(),
             boundary: self.boundary,
-            compressed_cells: zstd::bulk::compress(&raw, ZSTD_LEVEL)?,
+            compressed_cells: compress_bytes(&raw)?,
             rule_script: self.rule_script.clone(),
             visualization: self.visualization.clone(),
         };
@@ -213,14 +243,7 @@ impl Snapshot {
                     dims.height,
                     dims.depth,
                 ))?;
-        // Capacity bounds decompression output, guarding against decompression bombs.
-        let raw = zstd::bulk::decompress(&body.compressed_cells, expected)?;
-        if raw.len() != expected {
-            return Err(SnapshotError::LengthMismatch {
-                expected,
-                actual: raw.len(),
-            });
-        }
+        let raw = decompress_exact(&body.compressed_cells, expected)?;
         let cells = match body.cell_width {
             CellWidth::U8 => Cells::U8(raw),
             CellWidth::U16 => Cells::U16(
