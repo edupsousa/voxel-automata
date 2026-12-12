@@ -45,3 +45,11 @@ API: `state()`, `x() y() z()`, `neighbor(dx,dy,dz)`, `count_moore(s)`, `count_mo
 Budget: 5000 operations and 8 call levels per cell; no maps, modules, `eval` or I/O.
 Ctrl+R compiles and applies; a failed edit never interrupts the running rule.
 Rules that read `x()/y()/z()` disable the dead-region skip optimisation.
+
+## Samples
+
+`samples/*.caconf` holds ready-made models: Life variants (Gosper gun, R-pentomino, HighLife,
+Day & Night, Seeds, Maze), Brian's Brain, Wireworld, a cyclic CA, a forest fire, 3D Life,
+3D Generations rules (crystal growth, clouds, pyroclastic, amoeba) and a 3D flood.
+Open one with "Load .caconf". Regenerate with
+`cargo run -p ca-script --example gen_samples -- samples`.

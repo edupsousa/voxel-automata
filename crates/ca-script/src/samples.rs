@@ -1,0 +1,724 @@
+//! Ready-made workbench configurations of well-known cellular automata.
+//!
+//! `cargo run -p ca-script --example gen_samples -- samples` writes them as `.caconf` files.
+//! Rules are written in the usual `S/B/states/neighborhood` notation; "Generations" rules
+//! (more than 2 states) keep state 1 as the only "alive" state that neighbors count.
+
+use ca_core::config::WorkbenchConfig;
+use ca_core::seed::{SeedKind, SeedParams, SeedShape, generate};
+use ca_core::snapshot::{CameraSettings, PaletteSettings};
+use ca_core::{BoundaryMode, GridDimensions};
+
+pub struct Sample {
+    pub file_name: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub config: WorkbenchConfig,
+}
+
+type Rgba = [f32; 4];
+
+fn dims(w: usize, h: usize, d: usize) -> GridDimensions {
+    GridDimensions {
+        width: w,
+        height: h,
+        depth: d,
+    }
+}
+
+// ---- deterministic helpers ----
+
+fn mix(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Random live cells (`density` percent) inside a centered box of `size`; the rest is dead.
+fn random_in_box(d: GridDimensions, size: [usize; 3], density: f64, seed: u64) -> Vec<u8> {
+    let rnd = generate(
+        d,
+        SeedKind::Random {
+            seed,
+            density_percent: density,
+        },
+        1,
+    );
+    let mask = generate(
+        d,
+        SeedKind::Box {
+            size,
+            style: ca_core::seed::Style::Solid,
+        },
+        1,
+    );
+    rnd.iter().zip(&mask).map(|(&r, &m)| r & m).collect()
+}
+
+fn from_points(
+    d: GridDimensions,
+    origin: (usize, usize),
+    pts: &[(usize, usize)],
+    state: u8,
+) -> Vec<u8> {
+    let mut cells = vec![0u8; d.total_cells()];
+    for &(x, y) in pts {
+        let (x, y) = (origin.0 + x, origin.1 + y);
+        if x < d.width && y < d.height {
+            cells[d.linear_index(x, y, 0)] = state;
+        }
+    }
+    cells
+}
+
+/// Camera framing the whole lattice, `front` for planar models, isometric otherwise.
+fn camera(d: GridDimensions, front: bool) -> CameraSettings {
+    let extent = (d.width.pow(2) + d.height.pow(2) + d.depth.pow(2)) as f32;
+    let distance = extent.sqrt() * 0.5 / (45f32.to_radians() * 0.5).sin() * 1.1;
+    let (yaw, pitch) = if front {
+        (0.0, 0.0)
+    } else {
+        (std::f32::consts::FRAC_PI_4, (1.0f32 / 2.0f32.sqrt()).atan())
+    };
+    CameraSettings {
+        target: [0.0; 3],
+        yaw,
+        pitch,
+        distance,
+    }
+}
+
+fn gradient(min: u16, max: u16, stops: &[(f32, Rgba)]) -> PaletteSettings {
+    PaletteSettings::Gradient {
+        min_state: min,
+        max_state: max,
+        stops: stops.to_vec(),
+    }
+}
+
+struct Spec {
+    dims: GridDimensions,
+    boundary: BoundaryMode<u8>,
+    script: String,
+    cells: Vec<u8>,
+    palette: PaletteSettings,
+    tps: f32,
+    front: bool,
+}
+
+fn config(s: Spec) -> WorkbenchConfig {
+    let d = s.dims;
+    WorkbenchConfig {
+        dims: d,
+        boundary: s.boundary,
+        rule_script: s.script,
+        seed: SeedParams {
+            shape: SeedShape::Random,
+            ..SeedParams::default()
+        },
+        tps: s.tps,
+        uncapped: false,
+        palette: s.palette,
+        camera: Some(camera(d, s.front)),
+        clip_min: [0; 3],
+        clip_max: [d.width as u32 - 1, d.height as u32 - 1, d.depth as u32 - 1],
+        show_ghosts: false,
+        show_bounding_box: true,
+        initial_cells: s.cells,
+    }
+}
+
+// ---- rule scripts ----
+
+fn list(v: &[u32]) -> String {
+    v.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+}
+
+fn range(a: u32, b: u32) -> Vec<u32> {
+    (a..=b).collect()
+}
+
+/// Life-like (2 states) rule on a planar lattice.
+fn life_like_2d(name: &str, notation: &str, survive: &[u32], birth: &[u32]) -> String {
+    format!(
+        "// {name} ({notation}) on a planar lattice (8 neighbors).\n\
+         fn step(ctx) {{\n    let n = ctx.count_moore_2d_nonzero();\n    \
+         if ctx.state() == 1 {{\n        if [{}].contains(n) {{ 1 }} else {{ 0 }}\n    }} else {{\n        \
+         if [{}].contains(n) {{ 1 }} else {{ 0 }}\n    }}\n}}\n",
+        list(survive),
+        list(birth)
+    )
+}
+
+/// 3D "Generations" rule: `S/B/states` with Moore (26) or von Neumann (6) neighbors.
+fn generations_3d(name: &str, survive: &[u32], birth: &[u32], states: u32, moore: bool) -> String {
+    let (count, hood) = if moore {
+        ("ctx.count_moore(1)", "Moore, 26 neighbors")
+    } else {
+        ("ctx.count_von_neumann(1)", "von Neumann, 6 neighbors")
+    };
+    let notation = |v: &[u32]| list(v);
+    let decay = if states > 2 {
+        format!(
+            "        if s == 1 {{\n            if [{s}].contains(n) {{ 1 }} else {{ 2 }}\n        }} else {{\n            \
+             if s + 1 < {states} {{ s + 1 }} else {{ 0 }}\n        }}\n",
+            s = notation(survive),
+            states = states
+        )
+    } else {
+        format!(
+            "        if [{}].contains(n) {{ 1 }} else {{ 0 }}\n",
+            notation(survive)
+        )
+    };
+    format!(
+        "// {name}: survive [{}], birth [{}], {states} states ({hood}).\n\
+         // State 1 is alive; states 2..{} decay back to 0. Only state 1 counts as a neighbor.\n\
+         fn step(ctx) {{\n    let s = ctx.state();\n    let n = {count};\n    if s == 0 {{\n        \
+         if [{}].contains(n) {{ 1 }} else {{ 0 }}\n    }} else {{\n{decay}    }}\n}}\n",
+        notation(survive),
+        notation(birth),
+        states - 1,
+        notation(birth)
+    )
+}
+
+const WIRE_WORLD: &str = "// Wireworld: 0 empty, 1 electron head, 2 electron tail, 3 conductor.\n\
+fn step(ctx) {\n    let s = ctx.state();\n    if s == 1 { 2 }\n    else if s == 2 { 3 }\n    \
+else if s == 3 {\n        let heads = ctx.count_moore_2d(1);\n        if heads == 1 || heads == 2 { 1 } else { 3 }\n    } else { 0 }\n}\n";
+
+const BRIANS_BRAIN: &str = "// Brian's Brain: 0 off, 1 on, 2 dying. Off cells with exactly 2 'on' neighbors turn on.\n\
+fn step(ctx) {\n    let s = ctx.state();\n    if s == 1 { 2 }\n    else if s == 2 { 0 }\n    \
+else if ctx.count_moore_2d(1) == 2 { 1 } else { 0 }\n}\n";
+
+fn cyclic(states: u32, threshold: u32) -> String {
+    format!(
+        "// Cyclic cellular automaton: {states} states 1..={states}. A cell advances to the next\n\
+         // state when at least {threshold} neighbors already hold it, producing rotating spirals.\n\
+         fn step(ctx) {{\n    let s = ctx.state();\n    let next = if s >= {states} {{ 1 }} else {{ s + 1 }};\n    \
+         if ctx.count_moore_2d(next) >= {threshold} {{ next }} else {{ s }}\n}}\n"
+    )
+}
+
+/// Deterministic forest fire (Drossel-Schwabl without randomness, so runs are reproducible):
+/// 1 tree, 2 burning, 0 ash that regrows through states 3..=8 back into a tree.
+const FOREST_FIRE: &str = "// Forest fire: 1 tree, 2 burning, 0 bare ground, 3..8 regrowing ground.\n\
+// Burning trees ignite neighboring trees, burn out into ground, and the ground regrows after\n\
+// a delay, so fire fronts sweep through the forest repeatedly (an excitable medium).\n\
+fn step(ctx) {\n    let s = ctx.state();\n    if s == 2 { 3 }\n    else if s >= 3 { if s >= 8 { 1 } else { s + 1 } }\n    \
+else if s == 1 { if ctx.count_moore_2d(2) > 0 { 2 } else { 1 } }\n    else { 0 }\n}\n";
+
+/// 3D flood fill over terrain: 0 air, 1 water, 2 rock. Water spreads sideways along supported
+/// cells and pours downward, so a source floods basins from the bottom up.
+const FLOOD: &str = "// Flooding: 0 air, 1 water, 2 rock. Water spreads sideways over rock or water and falls\n\
+// into open air below it, filling valleys from the bottom up. (Y is up.)\n\
+fn step(ctx) {\n    let s = ctx.state();\n    if s != 0 { return s; }\n    \
+if ctx.neighbor(0, 1, 0) == 1 { return 1; }\n    let below = ctx.neighbor(0, -1, 0);\n    \
+if below == 0 { return 0; }\n    \
+if ctx.neighbor(1, 0, 0) == 1 || ctx.neighbor(-1, 0, 0) == 1 || ctx.neighbor(0, 0, 1) == 1 || ctx.neighbor(0, 0, -1) == 1 { 1 } else { 0 }\n}\n";
+
+fn forest_cells(d: GridDimensions) -> Vec<u8> {
+    let mut cells = vec![0u8; d.total_cells()];
+    for (i, c) in cells.iter_mut().enumerate() {
+        *c = if mix(0xF0E5 ^ i as u64) % 100 < 62 {
+            1
+        } else {
+            0
+        };
+    }
+    // Ignition spots.
+    for &(x, y) in &[(30, 30), (90, 90), (30, 100)] {
+        for dy in 0..3 {
+            for dx in 0..3 {
+                cells[d.linear_index(x + dx, y + dy, 0)] = 2;
+            }
+        }
+    }
+    cells
+}
+
+/// Rolling rock terrain (height from layered sines) with a water source column on one side.
+fn flood_cells(d: GridDimensions) -> Vec<u8> {
+    let mut cells = vec![0u8; d.total_cells()];
+    for z in 0..d.depth {
+        for x in 0..d.width {
+            let (fx, fz) = (x as f32, z as f32);
+            let h = 14.0
+                + 7.0 * (fx * 0.21).sin() * (fz * 0.17).cos()
+                + 4.0 * (fx * 0.07 + fz * 0.09).sin();
+            let top = (h.max(2.0) as usize).min(d.height - 2);
+            for y in 0..=top {
+                cells[d.linear_index(x, y, z)] = 2;
+            }
+        }
+    }
+    // Water source: a block on the high side.
+    for z in 26..38 {
+        for y in 0..d.height {
+            for x in 2..5 {
+                let i = d.linear_index(x, y, z);
+                if cells[i] == 2 && y > 12 {
+                    continue;
+                }
+                if (14..=30).contains(&y) {
+                    cells[i] = 1;
+                }
+            }
+        }
+    }
+    cells
+}
+
+// ---- samples ----
+
+const GOSPER_GUN: &[(usize, usize)] = &[
+    (0, 4),
+    (0, 5),
+    (1, 4),
+    (1, 5),
+    (10, 4),
+    (10, 5),
+    (10, 6),
+    (11, 3),
+    (11, 7),
+    (12, 2),
+    (12, 8),
+    (13, 2),
+    (13, 8),
+    (14, 5),
+    (15, 3),
+    (15, 7),
+    (16, 4),
+    (16, 5),
+    (16, 6),
+    (17, 5),
+    (20, 2),
+    (20, 3),
+    (20, 4),
+    (21, 2),
+    (21, 3),
+    (21, 4),
+    (22, 1),
+    (22, 5),
+    (24, 0),
+    (24, 1),
+    (24, 5),
+    (24, 6),
+    (34, 2),
+    (34, 3),
+    (35, 2),
+    (35, 3),
+];
+
+const R_PENTOMINO: &[(usize, usize)] = &[(1, 0), (2, 0), (0, 1), (1, 1), (1, 2)];
+
+fn wireworld_cells(d: GridDimensions) -> Vec<u8> {
+    // A rectangular loop of wire with two electrons circulating, plus a branch with a diode-like
+    // spur so the signal splits and recombines.
+    let mut cells = vec![0u8; d.total_cells()];
+    let mut put = |x: usize, y: usize, s: u8| cells[d.linear_index(x, y, 0)] = s;
+    let (x0, y0, x1, y1) = (8, 8, 40, 24);
+    for x in x0..=x1 {
+        put(x, y0, 3);
+        put(x, y1, 3);
+    }
+    for y in y0..=y1 {
+        put(x0, y, 3);
+        put(x1, y, 3);
+    }
+    for x in 20..=28 {
+        put(x, 16, 3); // a chord across the loop
+    }
+    for y in (y0..=y1).filter(|&y| y == 16) {
+        put(20, y, 3);
+        put(28, y, 3);
+    }
+    for y in y0..=16 {
+        put(20, y, 3);
+    }
+    for y in 16..=y1 {
+        put(28, y, 3);
+    }
+    // Two electrons (head followed by tail) travelling along the top wire.
+    put(12, y0, 2);
+    put(13, y0, 1);
+    put(32, y0, 2);
+    put(33, y0, 1);
+    cells
+}
+
+pub fn all() -> Vec<Sample> {
+    let warm = [(0.0, [1.0, 0.9, 0.2, 1.0]), (1.0, [0.8, 0.1, 0.1, 1.0])];
+    let ice = [(0.0, [0.55, 0.9, 1.0, 1.0]), (1.0, [0.1, 0.2, 0.8, 1.0])];
+    let mut out = Vec::new();
+
+    // ---- 2D ----
+    let d = dims(120, 70, 1);
+    out.push(Sample {
+        file_name: "life_gosper_glider_gun.caconf",
+        title: "Life: Gosper glider gun",
+        description: "Conway's Life (B3/S23). The first known gun: emits a glider every 30 generations. Bounded edges.",
+        config: config(Spec {
+            dims: d,
+            boundary: BoundaryMode::Bounded { border_state: 0 },
+            script: life_like_2d("Conway's Life", "B3/S23", &[2, 3], &[3]),
+            cells: from_points(d, (5, 5), GOSPER_GUN, 1),
+            palette: gradient(1, 1, &[(0.0, [0.2, 1.0, 0.4, 1.0]), (1.0, [0.2, 1.0, 0.4, 1.0])]),
+            tps: 30.0,
+            front: true,
+        }),
+    });
+
+    let d = dims(200, 200, 1);
+    out.push(Sample {
+        file_name: "life_r_pentomino.caconf",
+        title: "Life: R-pentomino",
+        description: "Five cells that take 1103 generations to stabilise, spawning gliders on the way. Toroidal.",
+        config: config(Spec {
+            dims: d,
+            boundary: BoundaryMode::Toroidal,
+            script: life_like_2d("Conway's Life", "B3/S23", &[2, 3], &[3]),
+            cells: from_points(d, (99, 99), R_PENTOMINO, 1),
+            palette: gradient(1, 1, &[(0.0, [1.0, 0.8, 0.2, 1.0]), (1.0, [1.0, 0.8, 0.2, 1.0])]),
+            tps: 60.0,
+            front: true,
+        }),
+    });
+
+    let d = dims(128, 128, 1);
+    let soup = |density: f64, seed: u64| {
+        generate(
+            d,
+            SeedKind::Random {
+                seed,
+                density_percent: density,
+            },
+            1,
+        )
+    };
+    out.push(Sample {
+        file_name: "life_soup.caconf",
+        title: "Life: random soup",
+        description: "Conway's Life from a 30% random soup: watch still lifes, blinkers and gliders emerge.",
+        config: config(Spec {
+            dims: d,
+            boundary: BoundaryMode::Toroidal,
+            script: life_like_2d("Conway's Life", "B3/S23", &[2, 3], &[3]),
+            cells: soup(30.0, 7),
+            palette: gradient(1, 1, &[(0.0, [0.9, 0.95, 1.0, 1.0]), (1.0, [0.9, 0.95, 1.0, 1.0])]),
+            tps: 20.0,
+            front: true,
+        }),
+    });
+    out.push(Sample {
+        file_name: "highlife_soup.caconf",
+        title: "HighLife (B36/S23)",
+        description: "Life plus birth on 6 neighbors. Famous for its small self-replicating pattern.",
+        config: config(Spec {
+            dims: d,
+            boundary: BoundaryMode::Toroidal,
+            script: life_like_2d("HighLife", "B36/S23", &[2, 3], &[3, 6]),
+            cells: soup(25.0, 11),
+            palette: gradient(1, 1, &[(0.0, [1.0, 0.6, 0.3, 1.0]), (1.0, [1.0, 0.6, 0.3, 1.0])]),
+            tps: 20.0,
+            front: true,
+        }),
+    });
+    out.push(Sample {
+        file_name: "day_and_night.caconf",
+        title: "Day & Night (B3678/S34678)",
+        description: "Symmetric under swapping live and dead cells; grows blobby oceans with islands.",
+        config: config(Spec {
+            dims: d,
+            boundary: BoundaryMode::Toroidal,
+            script: life_like_2d("Day & Night", "B3678/S34678", &[3, 4, 6, 7, 8], &[3, 6, 7, 8]),
+            cells: soup(50.0, 3),
+            palette: gradient(1, 1, &[(0.0, [0.95, 0.9, 0.4, 1.0]), (1.0, [0.95, 0.9, 0.4, 1.0])]),
+            tps: 20.0,
+            front: true,
+        }),
+    });
+
+    let d = dims(160, 160, 1);
+    out.push(Sample {
+        file_name: "seeds_bloom.caconf",
+        title: "Seeds (B2/S)",
+        description: "Every live cell dies each generation, but births are explosive: a tiny cluster blooms outward.",
+        config: config(Spec {
+            dims: d,
+            boundary: BoundaryMode::Toroidal,
+            script: life_like_2d("Seeds", "B2/S", &[], &[2]),
+            cells: random_in_box(d, [10, 10, 1], 55.0, 5),
+            palette: gradient(1, 1, &[(0.0, [1.0, 0.4, 0.8, 1.0]), (1.0, [1.0, 0.4, 0.8, 1.0])]),
+            tps: 15.0,
+            front: true,
+        }),
+    });
+    let d = dims(128, 128, 1);
+    out.push(Sample {
+        file_name: "maze_growth.caconf",
+        title: "Maze (B3/S12345)",
+        description: "A small random cluster grows into a labyrinth of corridors.",
+        config: config(Spec {
+            dims: d,
+            boundary: BoundaryMode::Toroidal,
+            script: life_like_2d("Maze", "B3/S12345", &[1, 2, 3, 4, 5], &[3]),
+            cells: random_in_box(d, [14, 14, 1], 55.0, 21),
+            palette: gradient(
+                1,
+                1,
+                &[(0.0, [0.5, 0.9, 0.6, 1.0]), (1.0, [0.5, 0.9, 0.6, 1.0])],
+            ),
+            tps: 20.0,
+            front: true,
+        }),
+    });
+    out.push(Sample {
+        file_name: "brians_brain.caconf",
+        title: "Brian's Brain",
+        description: "Three states (off, on, dying). Fires rippling gliders everywhere; never settles.",
+        config: config(Spec {
+            dims: d,
+            boundary: BoundaryMode::Toroidal,
+            script: BRIANS_BRAIN.to_string(),
+            cells: soup(18.0, 13),
+            palette: PaletteSettings::Discrete(vec![
+                (1, [0.3, 0.8, 1.0, 1.0]),
+                (2, [0.15, 0.2, 0.6, 1.0]),
+            ]),
+            tps: 20.0,
+            front: true,
+        }),
+    });
+
+    let d = dims(48, 32, 1);
+    out.push(Sample {
+        file_name: "wireworld_loop.caconf",
+        title: "Wireworld: circulating electrons",
+        description: "Four-state circuit simulator. Electrons (head then tail) chase around a loop with a chord that splits the signal.",
+        config: config(Spec {
+            dims: d,
+            boundary: BoundaryMode::Bounded { border_state: 0 },
+            script: WIRE_WORLD.to_string(),
+            cells: wireworld_cells(d),
+            palette: PaletteSettings::Discrete(vec![
+                (1, [0.4, 0.8, 1.0, 1.0]),
+                (2, [1.0, 0.35, 0.2, 1.0]),
+                (3, [0.95, 0.8, 0.2, 1.0]),
+            ]),
+            tps: 12.0,
+            front: true,
+        }),
+    });
+
+    let d = dims(160, 160, 1);
+    let n_states = 14u32;
+    let mut cyc = vec![0u8; d.total_cells()];
+    for (i, c) in cyc.iter_mut().enumerate() {
+        *c = 1 + (mix(0xC1C1 ^ i as u64) % u64::from(n_states)) as u8;
+    }
+    out.push(Sample {
+        file_name: "cyclic_spirals.caconf",
+        title: "Cyclic CA: spirals",
+        description: "14 states in a rock-paper-scissors cycle. Random noise self-organises into rotating spiral waves.",
+        config: config(Spec {
+            dims: d,
+            boundary: BoundaryMode::Toroidal,
+            script: cyclic(n_states, 3),
+            cells: cyc,
+            palette: gradient(
+                1,
+                n_states as u16,
+                &[
+                    (0.0, [1.0, 0.2, 0.2, 1.0]),
+                    (0.2, [1.0, 0.9, 0.2, 1.0]),
+                    (0.4, [0.2, 1.0, 0.3, 1.0]),
+                    (0.6, [0.2, 0.9, 1.0, 1.0]),
+                    (0.8, [0.5, 0.3, 1.0, 1.0]),
+                    (1.0, [1.0, 0.2, 0.7, 1.0]),
+                ],
+            ),
+            tps: 30.0,
+            front: true,
+        }),
+    });
+
+    let d = dims(140, 140, 1);
+    out.push(Sample {
+        file_name: "forest_fire.caconf",
+        title: "Forest fire",
+        description: "Trees, fire and regrowth (after Drossel-Schwabl, made deterministic). Fire fronts sweep the forest, which regrows behind them.",
+        config: config(Spec {
+            dims: d,
+            boundary: BoundaryMode::Toroidal,
+            script: FOREST_FIRE.to_string(),
+            cells: forest_cells(d),
+            palette: PaletteSettings::Discrete(vec![
+                (1, [0.1, 0.6, 0.15, 1.0]),
+                (2, [1.0, 0.45, 0.05, 1.0]),
+                (3, [0.25, 0.2, 0.15, 1.0]),
+                (4, [0.3, 0.25, 0.15, 1.0]),
+                (5, [0.3, 0.3, 0.15, 1.0]),
+                (6, [0.3, 0.38, 0.15, 1.0]),
+                (7, [0.25, 0.45, 0.15, 1.0]),
+                (8, [0.2, 0.5, 0.15, 1.0]),
+            ]),
+            tps: 15.0,
+            front: true,
+        }),
+    });
+
+    // ---- 3D ----
+    let d3 = dims(48, 48, 48);
+    out.push(Sample {
+        file_name: "life3d_5766.caconf",
+        title: "3D Life 5766",
+        description: "Bays' 3D Life: survive on 5-7 neighbors, birth on 6. A dense random core collapses within a few generations into a small set of stable structures.",
+        config: config(Spec {
+            dims: d3,
+            boundary: BoundaryMode::Toroidal,
+            script: crate::presets::LIFE_3D_5766.source.to_string(),
+            cells: random_in_box(d3, [30, 30, 30], 55.0, 2),
+            palette: gradient(1, 1, &warm),
+            tps: 12.0,
+            front: false,
+        }),
+    });
+    out.push(Sample {
+        file_name: "life3d_4555.caconf",
+        title: "3D Life 4555",
+        description: "Bays' other 3D Life: survive on 4-5 neighbors, birth on 5. Settles quickly into stable remnants.",
+        config: config(Spec {
+            dims: d3,
+            boundary: BoundaryMode::Toroidal,
+            script: crate::presets::LIFE_3D_4555.source.to_string(),
+            cells: random_in_box(d3, [30, 30, 30], 55.0, 4),
+            palette: gradient(1, 1, &ice),
+            tps: 12.0,
+            front: false,
+        }),
+    });
+    let d3 = dims(64, 64, 64);
+    out.push(Sample {
+        file_name: "crystal_growth.caconf",
+        title: "3D Crystal growth (S0-6/B1,3/2, von Neumann)",
+        description: "A single seed cell grows into a branching, symmetric crystal.",
+        config: config(Spec {
+            dims: d3,
+            boundary: BoundaryMode::Toroidal,
+            script: generations_3d("Crystal growth", &range(0, 6), &[1, 3], 2, false),
+            cells: generate(d3, SeedKind::Point, 1),
+            palette: gradient(1, 1, &ice),
+            tps: 15.0,
+            front: false,
+        }),
+    });
+    out.push(Sample {
+        file_name: "clouds.caconf",
+        title: "3D Clouds (S13-26/B13-14,17-19/2)",
+        description: "Large, billowing 3D blobs that merge and split.",
+        config: config(Spec {
+            dims: d3,
+            boundary: BoundaryMode::Toroidal,
+            script: generations_3d("Clouds", &range(13, 26), &[13, 14, 17, 18, 19], 2, true),
+            cells: random_in_box(d3, [32, 32, 32], 60.0, 8),
+            palette: gradient(
+                1,
+                1,
+                &[(0.0, [0.85, 0.9, 1.0, 1.0]), (1.0, [0.85, 0.9, 1.0, 1.0])],
+            ),
+            tps: 10.0,
+            front: false,
+        }),
+    });
+    out.push(Sample {
+        file_name: "pyroclastic.caconf",
+        title: "3D Pyroclastic (S4-7/B6-8/10)",
+        description: "Ten-state Generations rule: expanding fronts leave cooling trails behind them.",
+        config: config(Spec {
+            dims: d3,
+            boundary: BoundaryMode::Toroidal,
+            script: generations_3d("Pyroclastic", &range(4, 7), &range(6, 8), 10, true),
+            cells: random_in_box(d3, [16, 16, 16], 40.0, 6),
+            palette: gradient(
+                1,
+                9,
+                &[(0.0, [1.0, 0.95, 0.5, 1.0]), (0.4, [1.0, 0.45, 0.1, 1.0]), (1.0, [0.2, 0.05, 0.05, 1.0])],
+            ),
+            tps: 10.0,
+            front: false,
+        }),
+    });
+    out.push(Sample {
+        file_name: "amoeba.caconf",
+        title: "3D Amoeba (S9-26/B5-7,12-13,15/5)",
+        description: "Five-state rule producing a wobbling, amoeba-like mass.",
+        config: config(Spec {
+            dims: d3,
+            boundary: BoundaryMode::Toroidal,
+            script: generations_3d("Amoeba", &range(9, 26), &[5, 6, 7, 12, 13, 15], 5, true),
+            cells: random_in_box(d3, [20, 20, 20], 40.0, 9),
+            palette: gradient(
+                1,
+                4,
+                &[(0.0, [0.4, 1.0, 0.6, 1.0]), (1.0, [0.1, 0.3, 0.5, 1.0])],
+            ),
+            tps: 10.0,
+            front: false,
+        }),
+    });
+
+    let df = dims(64, 40, 64);
+    out.push(Sample {
+        file_name: "flood_terrain.caconf",
+        title: "3D flood over terrain",
+        description: "Water from a raised source spreads across rolling rock and pools in the valleys. Use the Y slice to see the water depth.",
+        config: config(Spec {
+            dims: df,
+            boundary: BoundaryMode::Bounded { border_state: 2 },
+            script: FLOOD.to_string(),
+            cells: flood_cells(df),
+            palette: PaletteSettings::Discrete(vec![
+                (1, [0.2, 0.5, 1.0, 1.0]),
+                (2, [0.45, 0.38, 0.3, 1.0]),
+            ]),
+            tps: 12.0,
+            front: false,
+        }),
+    });
+    out
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::engine::{compile_rule, step_simulation};
+    use ca_core::sim::Simulation;
+
+    #[test]
+    fn every_sample_round_trips_compiles_and_runs() {
+        let samples = all();
+        assert!(samples.len() >= 15);
+        let mut names = std::collections::HashSet::new();
+        for s in samples {
+            assert!(names.insert(s.file_name), "duplicate {}", s.file_name);
+            let back = WorkbenchConfig::from_bytes(&s.config.to_bytes().unwrap()).unwrap();
+            assert_eq!(back, s.config, "{}", s.file_name);
+            let rule = compile_rule(&s.config.rule_script)
+                .unwrap_or_else(|e| panic!("{}: {e}", s.file_name));
+            let mut sim = Simulation::from_cells(
+                s.config.dims,
+                s.config.boundary,
+                s.config.initial_cells.clone(),
+            )
+            .unwrap();
+            assert!(sim.count_active() > 0, "{} starts empty", s.file_name);
+            for _ in 0..3 {
+                step_simulation(&mut sim, &rule).unwrap_or_else(|e| panic!("{}: {e}", s.file_name));
+            }
+            assert!(sim.count_active() > 0, "{} died immediately", s.file_name);
+        }
+    }
+}
