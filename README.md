@@ -23,6 +23,9 @@ assets/presets    rule templates (.rhai)
 Smoke-test flags: `--frames N`, `--play`, `--ghosts`, `--load FILE`, `--save FILE`,
 `--config FILE`, `--save-config FILE`.
 
+UI scale: set `CA_UI_SCALE=2` (0.5–4) to enlarge the interface when the compositor
+reports no HiDPI scale (WSLg), e.g. `CA_UI_SCALE=2 make run`.
+
 ## Files
 
 | Extension | Contains | Loading it |

@@ -554,7 +554,7 @@ impl State {
     }
 
     fn gui_ppp(&self) -> f32 {
-        self.window.scale_factor() as f32
+        self.gui.pixels_per_point()
     }
 
     fn handle_key(&mut self, code: KeyCode) {

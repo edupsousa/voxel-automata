@@ -22,6 +22,15 @@ pub struct GuiFrame {
 impl Gui {
     pub fn new(window: &Window, gpu: &GpuContext) -> Self {
         let ctx = egui::Context::default();
+        // Some compositors (WSLg) report scale 1 on HiDPI screens; let the
+        // user scale the UI by hand.
+        if let Some(zoom) = std::env::var("CA_UI_SCALE")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|z| (0.5..=4.0).contains(z))
+        {
+            ctx.set_zoom_factor(zoom);
+        }
         let state = egui_winit::State::new(
             ctx.clone(),
             egui::ViewportId::ROOT,
@@ -46,6 +55,11 @@ impl Gui {
     /// Feeds a window event to egui. Returns `true` if egui consumed it.
     pub fn on_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
         self.state.on_window_event(window, event).consumed
+    }
+
+    /// Effective egui points-to-pixels ratio (window scale times zoom).
+    pub fn pixels_per_point(&self) -> f32 {
+        self.ctx.pixels_per_point()
     }
 
     pub fn wants_keyboard(&self) -> bool {
