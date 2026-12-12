@@ -152,3 +152,7 @@ assets/presets    example rule scripts (.rhai)
 
 On WSL the native Linux build runs on the CPU renderer (llvmpipe) and can be slow.
 `make windows-run` runs the Windows build on your GPU.
+
+## License
+
+[MIT](LICENSE).
