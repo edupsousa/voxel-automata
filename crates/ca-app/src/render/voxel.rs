@@ -2,6 +2,7 @@
 
 use super::palette::ColorMappingStrategy;
 use ca_core::GridDimensions;
+use rayon::prelude::*;
 use std::mem::size_of;
 use wgpu::util::DeviceExt;
 
@@ -40,46 +41,107 @@ impl ClipBounds {
     }
 }
 
+/// Alpha applied to toroidal ghost cells.
+pub const GHOST_ALPHA: f32 = 0.15;
+
+fn instance_at([x, y, z]: [isize; 3], dims: GridDimensions, color: [f32; 4]) -> VoxelInstance {
+    let half = [
+        dims.width as f32 * 0.5,
+        dims.height as f32 * 0.5,
+        dims.depth as f32 * 0.5,
+    ];
+    VoxelInstance {
+        position: [
+            x as f32 + 0.5 - half[0],
+            y as f32 + 0.5 - half[1],
+            z as f32 + 0.5 - half[2],
+        ],
+        color,
+        scale: 1.0,
+    }
+}
+
+fn color_table(palette: &ColorMappingStrategy) -> Vec<[f32; 4]> {
+    // Per-state cache: palette lookups are the hot part of the build loops.
+    (0..=u8::MAX).map(|s| palette.color_for(s)).collect()
+}
+
 /// Builds one instance per non-zero cell inside `clip`. The lattice is centered on the
-/// origin; each cell is a unit cube.
+/// origin; each cell is a unit cube. Z-slices are built in parallel, in order.
 pub fn build_instances(
     cells: &[u8],
     dims: GridDimensions,
     palette: &ColorMappingStrategy,
     clip: &ClipBounds,
 ) -> Vec<VoxelInstance> {
-    let mut out = Vec::new();
-    let half = [
-        dims.width as f32 * 0.5,
-        dims.height as f32 * 0.5,
-        dims.depth as f32 * 0.5,
-    ];
     let hi = [
         clip.max[0].min(dims.width.saturating_sub(1)),
         clip.max[1].min(dims.height.saturating_sub(1)),
         clip.max[2].min(dims.depth.saturating_sub(1)),
     ];
-    // Per-state color cache: palette lookups are the hot part of this loop.
-    let colors: Vec<_> = (0..=u8::MAX).map(|s| palette.color_for(s)).collect();
-    for z in clip.min[2]..=hi[2] {
-        for y in clip.min[1]..=hi[1] {
-            let row = dims.linear_index(0, y, z);
-            for x in clip.min[0]..=hi[0] {
-                let Some(&state) = cells.get(row + x) else {
-                    continue;
-                };
-                if state == 0 {
-                    continue;
+    let colors = color_table(palette);
+    let slices: Vec<Vec<VoxelInstance>> = (clip.min[2]..=hi[2])
+        .into_par_iter()
+        .map(|z| {
+            let mut out = Vec::new();
+            for y in clip.min[1]..=hi[1] {
+                let row = dims.linear_index(0, y, z);
+                for x in clip.min[0]..=hi[0] {
+                    let Some(&state) = cells.get(row + x) else {
+                        continue;
+                    };
+                    if state != 0 {
+                        let c = colors[usize::from(state)];
+                        out.push(instance_at([x as isize, y as isize, z as isize], dims, c));
+                    }
                 }
-                out.push(VoxelInstance {
-                    position: [
-                        x as f32 + 0.5 - half[0],
-                        y as f32 + 0.5 - half[1],
-                        z as f32 + 0.5 - half[2],
-                    ],
-                    color: colors[usize::from(state)],
-                    scale: 1.0,
-                });
+            }
+            out
+        })
+        .collect();
+    slices.concat()
+}
+
+/// Toroidal ghost layer: a one-cell shell around the lattice showing the wrapped cell on
+/// the opposite side, at [`GHOST_ALPHA`]. Cells whose source lies outside `clip` are hidden.
+pub fn build_ghost_instances(
+    cells: &[u8],
+    dims: GridDimensions,
+    palette: &ColorMappingStrategy,
+    clip: &ClipBounds,
+) -> Vec<VoxelInstance> {
+    let (w, h, d) = (
+        dims.width as isize,
+        dims.height as isize,
+        dims.depth as isize,
+    );
+    let colors = color_table(palette);
+    let in_clip = |p: [usize; 3]| (0..3).all(|a| p[a] >= clip.min[a] && p[a] <= clip.max[a]);
+    let mut out = Vec::new();
+    let mut visit = |gx: isize, gy: isize, gz: isize| {
+        let src = [
+            gx.rem_euclid(w) as usize,
+            gy.rem_euclid(h) as usize,
+            gz.rem_euclid(d) as usize,
+        ];
+        let Some(&state) = cells.get(dims.linear_index(src[0], src[1], src[2])) else {
+            return;
+        };
+        if state != 0 && in_clip(src) {
+            let mut c = colors[usize::from(state)];
+            c[3] *= GHOST_ALPHA;
+            out.push(instance_at([gx, gy, gz], dims, c));
+        }
+    };
+    for gz in -1..=d {
+        let z_edge = gz == -1 || gz == d;
+        for gy in -1..=h {
+            let y_edge = gy == -1 || gy == h;
+            if z_edge || y_edge {
+                (-1..=w).for_each(|gx| visit(gx, gy, gz));
+            } else {
+                visit(-1, gy, gz);
+                visit(w, gy, gz);
             }
         }
     }
@@ -112,18 +174,65 @@ fn cube_mesh() -> (Vec<CubeVertex>, Vec<u16>) {
     (verts, idx)
 }
 
-pub struct VoxelPipeline {
-    pipeline: wgpu::RenderPipeline,
-    vertex_buf: wgpu::Buffer,
-    index_buf: wgpu::Buffer,
-    instance_buf: wgpu::Buffer,
+/// Growable GPU instance buffer.
+struct InstanceBuffer {
+    buf: wgpu::Buffer,
     capacity: usize,
     count: u32,
-    uploads: u64,
 }
 
 const INSTANCE_STRIDE: u64 = size_of::<VoxelInstance>() as u64;
 const MIN_CAPACITY: usize = 1024;
+
+impl InstanceBuffer {
+    fn new(device: &wgpu::Device, label: &'static str) -> Self {
+        Self {
+            buf: Self::alloc(device, label, MIN_CAPACITY),
+            capacity: MIN_CAPACITY,
+            count: 0,
+        }
+    }
+
+    fn alloc(device: &wgpu::Device, label: &'static str, capacity: usize) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: capacity as u64 * INSTANCE_STRIDE,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// Grows geometrically (capped by the device limit) instead of being sized for the
+    /// worst case `W*H*D`, which would exceed buffer limits on large lattices.
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &'static str,
+        instances: &[VoxelInstance],
+    ) {
+        let max_instances = (device.limits().max_buffer_size / INSTANCE_STRIDE) as usize;
+        let n = instances.len().min(max_instances);
+        if n > self.capacity {
+            self.capacity = n.next_power_of_two().min(max_instances).max(n);
+            self.buf = Self::alloc(device, label, self.capacity);
+        }
+        if n > 0 {
+            queue.write_buffer(&self.buf, 0, bytemuck::cast_slice(&instances[..n]));
+        }
+        self.count = n as u32;
+    }
+}
+
+pub struct VoxelPipeline {
+    opaque: wgpu::RenderPipeline,
+    ghost: wgpu::RenderPipeline,
+    vertex_buf: wgpu::Buffer,
+    index_buf: wgpu::Buffer,
+    main: InstanceBuffer,
+    ghosts: InstanceBuffer,
+    uploads: u64,
+}
 
 impl VoxelPipeline {
     pub fn new(
@@ -141,52 +250,54 @@ impl VoxelPipeline {
             bind_group_layouts: &[Some(camera_layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("voxel pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: size_of::<CubeVertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-                    }),
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: INSTANCE_STRIDE,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &wgpu::vertex_attr_array![2 => Float32x3, 3 => Float32x4, 4 => Float32],
-                    }),
-                ],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: color_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: depth_format,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let make = |label: &'static str, depth_write: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: size_of::<CubeVertex>() as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                        }),
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: INSTANCE_STRIDE,
+                            step_mode: wgpu::VertexStepMode::Instance,
+                            attributes: &wgpu::vertex_attr_array![2 => Float32x3, 3 => Float32x4, 4 => Float32],
+                        }),
+                    ],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: depth_format,
+                    depth_write_enabled: Some(depth_write),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
 
         let (verts, idx) = cube_mesh();
         let vertex_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -200,47 +311,29 @@ impl VoxelPipeline {
             usage: wgpu::BufferUsages::INDEX,
         });
         Self {
-            pipeline,
+            opaque: make("voxel pipeline", true),
+            // Translucent ghosts test depth but must not occlude what is behind them.
+            ghost: make("ghost pipeline", false),
             vertex_buf,
             index_buf,
-            instance_buf: Self::alloc(device, MIN_CAPACITY),
-            capacity: MIN_CAPACITY,
-            count: 0,
+            main: InstanceBuffer::new(device, "voxel instances"),
+            ghosts: InstanceBuffer::new(device, "ghost instances"),
             uploads: 0,
         }
     }
 
-    fn alloc(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
-        device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("voxel instances"),
-            size: capacity as u64 * INSTANCE_STRIDE,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        })
-    }
-
-    /// Replaces the instance data. Call only when the lattice or visuals changed.
-    /// The buffer grows geometrically (capped by the device limit) instead of being
-    /// sized for the worst case `W*H*D`, which would exceed buffer limits on large lattices.
-    /// Returns the number of instances actually stored (it may be truncated at the limit).
+    /// Replaces all instance data. Call only when the lattice or visuals changed.
     pub fn upload(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         instances: &[VoxelInstance],
-    ) -> usize {
-        let max_instances = (device.limits().max_buffer_size / INSTANCE_STRIDE) as usize;
-        let n = instances.len().min(max_instances);
-        if n > self.capacity {
-            self.capacity = n.next_power_of_two().min(max_instances).max(n);
-            self.instance_buf = Self::alloc(device, self.capacity);
-        }
-        if n > 0 {
-            queue.write_buffer(&self.instance_buf, 0, bytemuck::cast_slice(&instances[..n]));
-        }
-        self.count = n as u32;
+        ghosts: &[VoxelInstance],
+    ) {
+        self.main
+            .upload(device, queue, "voxel instances", instances);
+        self.ghosts.upload(device, queue, "ghost instances", ghosts);
         self.uploads += 1;
-        n
     }
 
     pub fn upload_count(&self) -> u64 {
@@ -248,18 +341,35 @@ impl VoxelPipeline {
     }
 
     pub fn instance_count(&self) -> u32 {
-        self.count
+        self.main.count
+    }
+
+    pub fn ghost_count(&self) -> u32 {
+        self.ghosts.count
+    }
+
+    fn draw_set(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        set: &InstanceBuffer,
+    ) {
+        if set.count == 0 {
+            return;
+        }
+        pass.set_pipeline(pipeline);
+        pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+        pass.set_vertex_buffer(1, set.buf.slice(..));
+        pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint16);
+        pass.draw_indexed(0..36, 0, 0..set.count);
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.count == 0 {
-            return;
-        }
-        pass.set_pipeline(&self.pipeline);
-        pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
-        pass.set_vertex_buffer(1, self.instance_buf.slice(..));
-        pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint16);
-        pass.draw_indexed(0..36, 0, 0..self.count);
+        self.draw_set(pass, &self.opaque, &self.main);
+    }
+
+    pub fn draw_ghosts(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_set(pass, &self.ghost, &self.ghosts);
     }
 }
 
@@ -347,5 +457,88 @@ mod tests {
         let inst = build_instances(&[1, 3], d, &p, &ClipBounds::full(d));
         assert_eq!(inst[0].color, [0.0; 4]);
         assert_eq!(inst[1].color, [1.0; 4]);
+    }
+
+    #[test]
+    fn ghosts_mirror_opposite_faces_at_reduced_alpha() {
+        let d = dims(4, 4, 4);
+        let mut cells = vec![0u8; 64];
+        cells[d.linear_index(3, 1, 1)] = 1; // +X face cell
+        let p = ColorMappingStrategy::default();
+        let g = build_ghost_instances(&cells, d, &p, &ClipBounds::full(d));
+        // Appears once, at x = -1 (just outside the low X face).
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].position, [-2.5, -0.5, -0.5]);
+        assert!((g[0].color[3] - GHOST_ALPHA).abs() < 1e-6);
+    }
+
+    #[test]
+    fn interior_cells_have_no_ghosts_and_corners_have_seven() {
+        let d = dims(5, 5, 5);
+        let p = ColorMappingStrategy::default();
+        let mut cells = vec![0u8; 125];
+        cells[d.linear_index(2, 2, 2)] = 1;
+        assert!(build_ghost_instances(&cells, d, &p, &ClipBounds::full(d)).is_empty());
+        cells[d.linear_index(2, 2, 2)] = 0;
+        cells[d.linear_index(0, 0, 0)] = 1;
+        // A corner cell is visible from 7 of the 8 octants around the lattice.
+        assert_eq!(
+            build_ghost_instances(&cells, d, &p, &ClipBounds::full(d)).len(),
+            7
+        );
+    }
+
+    #[test]
+    fn ghost_shell_count_on_full_lattice() {
+        let d = dims(3, 4, 5);
+        let cells = vec![1u8; d.total_cells()];
+        let shell = (3 + 2) * (4 + 2) * (5 + 2) - d.total_cells();
+        let g = build_ghost_instances(
+            &cells,
+            d,
+            &ColorMappingStrategy::default(),
+            &ClipBounds::full(d),
+        );
+        assert_eq!(g.len(), shell);
+    }
+
+    #[test]
+    fn ghosts_respect_clipping() {
+        let d = dims(4, 4, 4);
+        let mut cells = vec![0u8; 64];
+        cells[d.linear_index(3, 1, 1)] = 1;
+        let clip = ClipBounds {
+            min: [0, 0, 0],
+            max: [2, 3, 3],
+        };
+        let g = build_ghost_instances(&cells, d, &ColorMappingStrategy::default(), &clip);
+        assert!(g.is_empty(), "source cell is clipped away, so is its ghost");
+    }
+
+    #[test]
+    fn parallel_build_preserves_order() {
+        let d = dims(6, 5, 4);
+        let cells: Vec<u8> = (0..d.total_cells()).map(|i| (i % 3) as u8).collect();
+        let inst = build_instances(
+            &cells,
+            d,
+            &ColorMappingStrategy::default(),
+            &ClipBounds::full(d),
+        );
+        let expected: Vec<[f32; 3]> = (0..d.depth)
+            .flat_map(|z| (0..d.height).flat_map(move |y| (0..d.width).map(move |x| (x, y, z))))
+            .filter(|&(x, y, z)| cells[d.linear_index(x, y, z)] != 0)
+            .map(|(x, y, z)| {
+                [
+                    x as f32 - 3.0 + 0.5,
+                    y as f32 - 2.5 + 0.5,
+                    z as f32 - 2.0 + 0.5,
+                ]
+            })
+            .collect();
+        assert_eq!(
+            inst.iter().map(|i| i.position).collect::<Vec<_>>(),
+            expected
+        );
     }
 }

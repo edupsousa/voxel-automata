@@ -1,5 +1,6 @@
 mod app;
 mod render;
+mod sim_worker;
 mod ui;
 
 use anyhow::Result;
@@ -8,13 +9,16 @@ use winit::event_loop::{ControlFlow, EventLoop};
 const USAGE: &str = "\
 ca-workbench (Phase 3 viewer)
 
-USAGE: ca-app [--frames N] [--play]
+USAGE: ca-app [--frames N] [--play] [--ghosts] [--load FILE] [--save FILE]
 
   --frames N   render N frames, print a summary line, and exit (smoke test)
   --play       start with the simulation running
+  --ghosts     start with the toroidal ghost layer shown
+  --load FILE  load a .casnap at startup
+  --save FILE  write a .casnap when --frames completes
 
-KEYS: 1 isometric  2 front (XY)  3 top (XZ)  4 side (ZY)  F frame  B bounding box
-      Space play/pause  N single step  R reset checkerboard
+KEYS: 1 isometric  2 front (XY)  3 top (XZ)  4 side (ZY)  F frame
+      Space play/pause  N single step  R reset to initial state
 MOUSE: left-drag orbit  right/middle-drag pan  wheel zoom";
 
 fn parse_args() -> Result<app::Options, String> {
@@ -27,6 +31,9 @@ fn parse_args() -> Result<app::Options, String> {
                 opts.max_frames = Some(n.parse().map_err(|_| format!("bad frame count: {n}"))?);
             }
             "--play" => opts.start_playing = true,
+            "--ghosts" => opts.show_ghosts = true,
+            "--load" => opts.load = Some(args.next().ok_or("--load needs a path")?.into()),
+            "--save" => opts.save = Some(args.next().ok_or("--save needs a path")?.into()),
             "-h" | "--help" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown argument: {other}\n\n{USAGE}")),
         }
