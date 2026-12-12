@@ -11,6 +11,7 @@ ca-workbench (Phase 3 viewer)
 
 USAGE: ca-app [--frames N] [--play] [--ghosts] [--load FILE] [--save FILE]
                [--config FILE] [--save-config FILE] [--screenshot FILE]
+               [--record DIR [--record-every K] [--orbit DEG]]
 
   --frames N   render N frames, print a summary line, and exit (smoke test)
   --play       start with the simulation running
@@ -20,13 +21,19 @@ USAGE: ca-app [--frames N] [--play] [--ghosts] [--load FILE] [--save FILE]
   --config FILE       load a .caconf (full workbench setup) at startup
   --save-config FILE  write a .caconf when --frames completes
   --screenshot FILE   save a PNG of the window after --frames N (default 120), then exit
+  --record DIR        save frame_NNNN.png files into DIR while running --frames N
+  --record-every K    capture every Kth rendered frame (default 3)
+  --orbit DEG         rotate the camera DEG degrees after each captured frame
 
 KEYS: 1 isometric  2 front (XY)  3 top (XZ)  4 side (ZY)  F frame
       Space play/pause  N single step  R reset to initial state
 MOUSE: left-drag orbit  right/middle-drag pan  wheel zoom";
 
 fn parse_args() -> Result<app::Options, String> {
-    let mut opts = app::Options::default();
+    let mut opts = app::Options {
+        record_every: 3,
+        ..Default::default()
+    };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -36,6 +43,22 @@ fn parse_args() -> Result<app::Options, String> {
             }
             "--screenshot" => {
                 opts.screenshot = Some(args.next().ok_or("--screenshot needs a path")?.into());
+            }
+            "--record" => {
+                let dir: std::path::PathBuf =
+                    args.next().ok_or("--record needs a directory")?.into();
+                std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                opts.record = Some(dir);
+            }
+            "--record-every" => {
+                let n = args.next().ok_or("--record-every needs a value")?;
+                opts.record_every = n.parse().map_err(|_| format!("bad value: {n}"))?;
+            }
+            "--orbit" => {
+                let n = args
+                    .next()
+                    .ok_or("--orbit needs degrees per captured frame")?;
+                opts.orbit_deg = n.parse().map_err(|_| format!("bad value: {n}"))?;
             }
             "--play" => opts.start_playing = true,
             "--ghosts" => opts.show_ghosts = true,

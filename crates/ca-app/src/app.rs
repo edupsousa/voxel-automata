@@ -47,6 +47,12 @@ pub struct Options {
     pub save_config: Option<PathBuf>,
     /// PNG to write from the last frame (`--frames`, default 120).
     pub screenshot: Option<PathBuf>,
+    /// Directory receiving `frame_NNNN.png` captures (see `--record`).
+    pub record: Option<PathBuf>,
+    /// Capture every Nth rendered frame when recording.
+    pub record_every: u64,
+    /// Camera yaw added after each captured frame, in degrees.
+    pub orbit_deg: f32,
 }
 
 pub struct App {
@@ -107,6 +113,7 @@ struct State {
     snap_tx: Sender<SnapEvent>,
     snap_rx: Receiver<SnapEvent>,
     frames: u64,
+    recorded: u32,
     fps_frames: u32,
     fps_since: Instant,
     fps: f64,
@@ -209,6 +216,7 @@ impl State {
             snap_tx,
             snap_rx,
             frames: 0,
+            recorded: 0,
             fps_frames: 0,
             fps_since: Instant::now(),
             fps: 0.0,
@@ -718,7 +726,8 @@ impl ApplicationHandler for App {
         let attrs = Window::default_attributes()
             .with_title("CA Workbench")
             .with_inner_size(LogicalSize::new(1280.0, 800.0))
-            .with_maximized(true);
+            // Captures use a fixed window size so output is reproducible.
+            .with_maximized(self.opts.record.is_none() && self.opts.screenshot.is_none());
         let result = event_loop
             .create_window(attrs)
             .context("creating window")
@@ -781,7 +790,24 @@ impl ApplicationHandler for App {
                 {
                     s.renderer.request_capture();
                 }
+                let every = self.opts.record_every.max(1);
+                if self.opts.record.is_some() && (s.frames + 1) % every == 0 {
+                    s.renderer.request_capture();
+                }
                 s.redraw();
+                if let Some(dir) = &self.opts.record
+                    && let Some(cap) = s.renderer.take_capture()
+                {
+                    let path = dir.join(format!("frame_{:04}.png", s.recorded));
+                    s.recorded += 1;
+                    if let Err(e) = write_png(&path, &cap) {
+                        self.error = Some(e);
+                        event_loop.exit();
+                        return;
+                    }
+                    let dx = self.opts.orbit_deg.to_radians() / ORBIT_RADIANS_PER_PX;
+                    s.camera.orbit(dx, 0.0, ORBIT_RADIANS_PER_PX);
+                }
                 if let Some(path) = &self.opts.screenshot
                     && let Some(cap) = s.renderer.take_capture()
                 {

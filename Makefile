@@ -9,7 +9,7 @@ WIN_EXE     := target/$(WIN_TARGET)/release/$(APP).exe
 
 .DEFAULT_GOAL := help
 .PHONY: help build release run run-release smoke check fmt fmt-check clippy test test-core \
-        test-script miri ci screenshots windows windows-run windows-check dist-windows clean
+        test-script miri ci screenshots gifs windows windows-run windows-check dist-windows clean
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z_-]+:.*##/ {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -40,6 +40,25 @@ screenshots: ## Render README screenshots of sample models into docs/img (UI_SCA
 	  echo "docs/img/$$n.png"; \
 	  CA_UI_SCALE=$${UI_SCALE:-2} target/release/$(APP) --config samples/$$n.caconf --play \
 	    --frames $(SHOT_FRAMES) --screenshot docs/img/$$n.png >/dev/null || exit 1; \
+	done
+
+GIFS       ?= rain pyroclastic
+GIF_FRAMES ?= 400
+GIF_WIDTH  ?= 640
+# Viewport region (w:h:x:y) of the 1280x800 capture at CA_UI_SCALE=1.25.
+GIF_CROP   ?= 630:466:340:46
+
+gifs: ## Record orbiting GIFs of sample models into docs/img (needs ffmpeg)
+	@mkdir -p docs/img
+	$(CARGO) build -q -p $(APP) --release
+	@for n in $(GIFS); do \
+	  d=$$(mktemp -d); echo "docs/img/$$n.gif"; \
+	  CA_UI_SCALE=1.25 target/release/$(APP) --config samples/$$n.caconf --play \
+	    --frames $(GIF_FRAMES) --record $$d --record-every 3 --orbit 3 >/dev/null || exit 1; \
+	  env -u LD_LIBRARY_PATH ffmpeg -v error -y -framerate 20 -i $$d/frame_%04d.png \
+	    -vf "crop=$(GIF_CROP),scale=$(GIF_WIDTH):-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=bayer:bayer_scale=4" \
+	    -loop 0 docs/img/$$n.gif || exit 1; \
+	  rm -rf $$d; \
 	done
 
 ## ---- Quality ---------------------------------------------------------------
