@@ -63,6 +63,17 @@ const MOORE: [(isize, isize, isize); 26] = {
     out
 };
 
+const MOORE_2D: [(isize, isize, isize); 8] = [
+    (-1, -1, 0),
+    (0, -1, 0),
+    (1, -1, 0),
+    (-1, 0, 0),
+    (1, 0, 0),
+    (-1, 1, 0),
+    (0, 1, 0),
+    (1, 1, 0),
+];
+
 const VON_NEUMANN: [(isize, isize, isize); 6] = [
     (-1, 0, 0),
     (1, 0, 0),
@@ -150,6 +161,42 @@ pub fn count_von_neumann(
     let mut n = 0;
     for_each_neighbor(cells, dims, mode, (x, y, z), &VON_NEUMANN, |v| {
         n += (v == target_state) as u8
+    });
+    n
+}
+
+/// Number of the 8 in-plane (`dz = 0`) Moore neighbors equal to `target_state`.
+///
+/// Use this for planar (`D = 1`) rules: on a toroidal `D = 1` grid the 26-neighborhood
+/// wraps `z` onto the same layer and counts each in-plane neighbor three times.
+pub fn count_moore_2d(
+    cells: &[u8],
+    dims: GridDimensions,
+    mode: BoundaryMode<u8>,
+    x: usize,
+    y: usize,
+    z: usize,
+    target_state: u8,
+) -> u8 {
+    let mut n = 0;
+    for_each_neighbor(cells, dims, mode, (x, y, z), &MOORE_2D, |v| {
+        n += (v == target_state) as u8
+    });
+    n
+}
+
+/// Number of the 8 in-plane Moore neighbors with non-zero state.
+pub fn count_moore_2d_nonzero(
+    cells: &[u8],
+    dims: GridDimensions,
+    mode: BoundaryMode<u8>,
+    x: usize,
+    y: usize,
+    z: usize,
+) -> u8 {
+    let mut n = 0;
+    for_each_neighbor(cells, dims, mode, (x, y, z), &MOORE_2D, |v| {
+        n += (v != 0) as u8
     });
     n
 }
