@@ -1,0 +1,304 @@
+//! Verification Gate 2: Life on a torus, 3D Life vs. a native reference,
+//! determinism across thread counts, and sandbox safety.
+#![allow(clippy::unwrap_used)]
+
+use ca_core::neighborhood::count_moore_nonzero;
+use ca_core::sim::Simulation;
+use ca_core::{BoundaryMode, GridDimensions};
+use ca_script::engine::{RuleSlot, compile_rule, step_simulation};
+use ca_script::presets;
+
+fn dims(w: usize, h: usize, d: usize) -> GridDimensions {
+    GridDimensions {
+        width: w,
+        height: h,
+        depth: d,
+    }
+}
+
+fn random_cells(n: usize, seed: u64, density_pct: u64) -> Vec<u8> {
+    let mut s = seed;
+    (0..n)
+        .map(|_| {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (((s >> 33) % 100) < density_pct) as u8
+        })
+        .collect()
+}
+
+#[test]
+fn glider_returns_to_origin_after_128_generations() {
+    let d = dims(32, 32, 1);
+    let mut sim = Simulation::new(d, BoundaryMode::Toroidal).unwrap();
+    for (x, y) in [(1, 0), (2, 1), (0, 2), (1, 2), (2, 2)] {
+        assert!(sim.set(x, y, 0, 1));
+    }
+    let initial = sim.current().to_vec();
+    let rule = compile_rule(presets::LIFE_2D.source).unwrap();
+    assert!(rule.is_quiescent());
+
+    for gen_no in 1..=128u64 {
+        let stats = step_simulation(&mut sim, &rule).unwrap();
+        assert_eq!(
+            stats.active_cells, 5,
+            "glider must keep 5 cells (gen {gen_no})"
+        );
+        if gen_no == 4 {
+            // One period: the glider has moved by (+1, +1).
+            assert_ne!(sim.current(), initial.as_slice());
+            assert_eq!(sim.get(2, 1, 0), Some(1));
+        }
+    }
+    assert_eq!(sim.generation(), 128);
+    assert_eq!(
+        sim.current(),
+        initial.as_slice(),
+        "zero drift after 32 periods"
+    );
+}
+
+fn reference_5766(cells: &[u8], d: GridDimensions, mode: BoundaryMode<u8>) -> Vec<u8> {
+    let mut out = vec![0; cells.len()];
+    for z in 0..d.depth {
+        for y in 0..d.height {
+            for x in 0..d.width {
+                let n = count_moore_nonzero(cells, d, mode, x, y, z);
+                let alive = cells[d.linear_index(x, y, z)] != 0;
+                out[d.linear_index(x, y, z)] = match (alive, n) {
+                    (true, 5..=7) | (false, 6) => 1,
+                    _ => 0,
+                };
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn life3d_preset_matches_native_reference() {
+    let d = dims(12, 11, 10);
+    for mode in [
+        BoundaryMode::Toroidal,
+        BoundaryMode::Bounded { border_state: 0 },
+    ] {
+        let cells = random_cells(d.total_cells(), 42, 30);
+        let mut sim = Simulation::from_cells(d, mode, cells.clone()).unwrap();
+        let rule = compile_rule(presets::LIFE_3D_5766.source).unwrap();
+        let mut expected = cells;
+        for _ in 0..6 {
+            expected = reference_5766(&expected, d, mode);
+            step_simulation(&mut sim, &rule).unwrap();
+            assert_eq!(sim.current(), expected.as_slice());
+        }
+    }
+}
+
+#[test]
+fn spec_gate_script_runs() {
+    // Script from the requirements doc, verbatim (survival 5..6, birth 6).
+    let src = r#"
+        fn step(ctx) {
+            let n = ctx.count_moore_nonzero();
+            let s = ctx.state();
+            if s == 1 {
+                if n >= 5 && n <= 6 { return 1; } else { return 0; }
+            } else {
+                if n == 6 { return 1; } else { return 0; }
+            }
+        }
+    "#;
+    let d = dims(10, 10, 10);
+    let mut sim =
+        Simulation::from_cells(d, BoundaryMode::Toroidal, random_cells(1000, 7, 35)).unwrap();
+    let rule = compile_rule(src).unwrap();
+    step_simulation(&mut sim, &rule).unwrap();
+    assert_eq!(sim.generation(), 1);
+}
+
+#[test]
+fn all_presets_compile() {
+    for p in presets::ALL {
+        compile_rule(p.source).unwrap_or_else(|e| panic!("{}: {e}", p.name));
+    }
+}
+
+#[test]
+fn results_are_independent_of_thread_count() {
+    let d = dims(20, 17, 9);
+    let cells = random_cells(d.total_cells(), 99, 25);
+    let rule = compile_rule(presets::LIFE_3D_4555.source).unwrap();
+    let run = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let mut sim = Simulation::from_cells(d, BoundaryMode::Toroidal, cells.clone()).unwrap();
+            for _ in 0..8 {
+                step_simulation(&mut sim, &rule).unwrap();
+            }
+            sim.current().to_vec()
+        })
+    };
+    let reference = run(1);
+    assert!(
+        reference.iter().any(|&c| c != 0),
+        "test needs a non-trivial pattern"
+    );
+    for threads in [2, 4, 7] {
+        assert_eq!(run(threads), reference, "{threads} threads");
+    }
+}
+
+#[test]
+fn quiescence_skip_does_not_change_results() {
+    // 26 neighbors dead + dead cell -> 0 either way; compare against a rule that
+    // defeats the probe by reading its position (disables skipping) but is otherwise equal.
+    let plain = "fn step(ctx) { let n = ctx.count_moore_nonzero(); if ctx.state()==1 { if n>=4 && n<=5 {1} else {0} } else { if n==5 {1} else {0} } }";
+    let positional = "fn step(ctx) { let p = ctx.x(); let n = ctx.count_moore_nonzero(); if ctx.state()==1 { if n>=4 && n<=5 {1} else {0} } else { if n==5 {1} else {0} } }";
+    let (a, b) = (
+        compile_rule(plain).unwrap(),
+        compile_rule(positional).unwrap(),
+    );
+    assert!(a.is_quiescent());
+    assert!(
+        !b.is_quiescent(),
+        "position-dependent rules must not be skipped"
+    );
+    let d = dims(14, 14, 14);
+    let cells = random_cells(d.total_cells(), 5, 10);
+    let mut s1 = Simulation::from_cells(d, BoundaryMode::Toroidal, cells.clone()).unwrap();
+    let mut s2 = Simulation::from_cells(d, BoundaryMode::Toroidal, cells).unwrap();
+    for _ in 0..5 {
+        step_simulation(&mut s1, &a).unwrap();
+        step_simulation(&mut s2, &b).unwrap();
+        assert_eq!(s1.current(), s2.current());
+    }
+}
+
+#[test]
+fn rule_that_births_from_nothing_is_not_quiescent() {
+    let r = compile_rule("fn step(ctx) { 1 }").unwrap();
+    assert!(!r.is_quiescent());
+    let d = dims(3, 3, 3);
+    let mut sim = Simulation::new(d, BoundaryMode::Toroidal).unwrap();
+    let stats = step_simulation(&mut sim, &r).unwrap();
+    assert_eq!(stats.active_cells, 27);
+}
+
+#[test]
+fn results_clamp_to_u8() {
+    let r = compile_rule("fn step(ctx) { if ctx.state() == 0 { 1000 } else { -5 } }").unwrap();
+    let mut sim = Simulation::new(dims(2, 2, 1), BoundaryMode::Toroidal).unwrap();
+    step_simulation(&mut sim, &r).unwrap();
+    assert!(sim.current().iter().all(|&c| c == 255));
+    step_simulation(&mut sim, &r).unwrap();
+    assert!(sim.current().iter().all(|&c| c == 0));
+}
+
+#[test]
+fn bounded_border_state_is_visible_to_scripts() {
+    let r = compile_rule("fn step(ctx) { ctx.neighbor(-1, 0, 0) }").unwrap();
+    let mut sim =
+        Simulation::new(dims(3, 1, 1), BoundaryMode::Bounded { border_state: 9 }).unwrap();
+    sim.set(0, 0, 0, 4);
+    step_simulation(&mut sim, &r).unwrap();
+    assert_eq!(sim.current(), &[9, 4, 0]);
+}
+
+#[test]
+fn huge_neighbor_offsets_do_not_panic() {
+    let r =
+        compile_rule("fn step(ctx) { ctx.neighbor(9223372036854775807, -9223372036854775808, 0) }")
+            .unwrap();
+    let mut sim = Simulation::new(dims(4, 4, 4), BoundaryMode::Toroidal).unwrap();
+    step_simulation(&mut sim, &r).unwrap();
+}
+
+// ---- Safety ----
+
+#[test]
+fn infinite_loop_is_rejected_at_compile_time_dry_run() {
+    let err = compile_rule("fn step(ctx) { loop {} }").unwrap_err();
+    assert!(err.message.to_lowercase().contains("operations"), "{err}");
+}
+
+#[test]
+fn infinite_loop_on_live_cells_aborts_within_budget() {
+    // Passes the empty-context dry run, loops forever on a live cell.
+    let r = compile_rule("fn step(ctx) { if ctx.state() == 1 { loop {} } 0 }").unwrap();
+    let mut sim = Simulation::new(dims(8, 8, 8), BoundaryMode::Toroidal).unwrap();
+    sim.set(4, 4, 4, 1);
+    sim.set(1, 1, 1, 1);
+    let before = sim.current().to_vec();
+    let err = step_simulation(&mut sim, &r).unwrap_err();
+    assert!(
+        err.diagnostic.message.to_lowercase().contains("operations"),
+        "{err}"
+    );
+    // Failed step leaves the simulation untouched, and the pool still works.
+    assert_eq!(sim.current(), before.as_slice());
+    assert_eq!(sim.generation(), 0);
+    let ok = compile_rule(presets::LIFE_3D_5766.source).unwrap();
+    step_simulation(&mut sim, &ok).unwrap();
+}
+
+#[test]
+fn deep_recursion_is_rejected() {
+    let src = "fn f(n) { f(n + 1) } fn step(ctx) { f(0) }";
+    let err = compile_rule(src).unwrap_err();
+    assert!(
+        err.message.to_lowercase().contains("stack") || err.message.to_lowercase().contains("call"),
+        "{err}"
+    );
+}
+
+#[test]
+fn sandbox_blocks_maps_modules_eval_and_big_allocations() {
+    for src in [
+        "fn step(ctx) { let m = #{a: 1}; 0 }",
+        "fn step(ctx) { import \"foo\" as foo; 0 }",
+        "fn step(ctx) { eval(\"1\") }",
+        "fn step(ctx) { let s = \"x\"; for i in 0..20 { s += s; } 0 }",
+        "fn step(ctx) { let a = []; for i in 0..1000 { a.push(i); } 0 }",
+    ] {
+        assert!(compile_rule(src).is_err(), "should be rejected: {src}");
+    }
+}
+
+#[test]
+fn missing_or_wrong_entry_point_is_rejected() {
+    assert!(compile_rule("fn other(ctx) { 0 }").is_err());
+    assert!(compile_rule("fn step() { 0 }").is_err());
+    assert!(compile_rule("fn step(ctx) { \"text\" }").is_err());
+}
+
+#[test]
+fn compile_errors_carry_line_and_column() {
+    let err = compile_rule("fn step(ctx) {\n  let x = ;\n  0\n}").unwrap_err();
+    assert_eq!(err.line, Some(2));
+    assert!(err.column.is_some());
+}
+
+#[test]
+fn failed_apply_keeps_previous_rule_running() {
+    let mut slot = RuleSlot::new();
+    assert!(slot.active().is_none());
+    slot.apply(presets::LIFE_2D.source).unwrap();
+    let before = slot.active().unwrap();
+
+    assert!(slot.apply("fn step(ctx) { let x = ; }").is_err());
+    assert!(slot.apply("fn step(ctx) { loop {} }").is_err());
+    let after = slot.active().unwrap();
+    assert_eq!(after.source(), before.source());
+
+    let mut sim = Simulation::new(dims(8, 8, 1), BoundaryMode::Toroidal).unwrap();
+    for x in 1..4 {
+        sim.set(x, 2, 0, 1);
+    }
+    step_simulation(&mut sim, &after).unwrap(); // blinker flips
+    assert_eq!(sim.get(2, 1, 0), Some(1));
+    assert_eq!(sim.get(1, 2, 0), Some(0));
+}

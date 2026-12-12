@@ -325,6 +325,7 @@ version = "0.1.0"
 dependencies = [
  "bincode",
  "proptest",
+ "rayon",
  "serde",
  "thiserror 2.0.21",
  "zstd",
