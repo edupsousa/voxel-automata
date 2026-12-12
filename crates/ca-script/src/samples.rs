@@ -220,6 +220,23 @@ let i = 0;\n        while i < n { if ctx.chance(BETA) { return 2; } i += 1; }\n 
 else if s == 2 { if ctx.chance(GAMMA) { 3 } else { 2 } }\n    \
 else if s == 3 { if ctx.chance(XI) { 1 } else { 3 } }\n    else { 0 }\n}\n";
 
+/// Dobashi-style cloud formation (after Nagel & Raschke; Dobashi et al. 2000). Each cell
+/// packs three flags into its state: humidity (1), activation (2), cloud (4). Only states
+/// with the cloud flag are drawn; the others are hidden in the palette.
+const CLOUDS: &str = "// Cloud formation. State bits: 1 humid, 2 active (condensing), 4 cloud.\n\
+// Active cells spread activation to humid neighbors (biased along +x, the wind), condense into\n\
+// cloud, and clouds randomly dissipate while humidity and activation randomly appear.\n\
+fn active_at(ctx, dx, dy, dz) {\n    (ctx.neighbor(dx, dy, dz) & 2) != 0\n}\n\
+fn step(ctx) {\n    let s = ctx.state();\n    let hum = (s & 1) != 0;\n    let act = (s & 2) != 0;\n    let cld = (s & 4) != 0;\n    \
+let next_act = false;\n    if hum && !act {\n        \
+if active_at(ctx, -1, 0, 0) || active_at(ctx, -2, 0, 0) || active_at(ctx, 1, 0, 0) { next_act = true; }\n        \
+if active_at(ctx, 0, 1, 0) || active_at(ctx, 0, -1, 0) { next_act = true; }\n        \
+if active_at(ctx, 0, 0, 1) || active_at(ctx, 0, 0, -1) { next_act = true; }\n    }\n    \
+let next_hum = hum && !act;\n    let next_cld = cld || act;\n    \
+if next_cld && ctx.chance(0.03) { next_cld = false; }\n    \
+if ctx.chance(0.002) { next_hum = true; }\n    if ctx.chance(0.0002) { next_act = true; }\n    \
+let out = 0;\n    if next_hum { out += 1; }\n    if next_act { out += 2; }\n    if next_cld { out += 4; }\n    out\n}\n";
+
 /// 3D rain: drops spawn under a cloud slab, fall under gravity and collect as water.
 const RAIN: &str = "// Rain. 0 air, 1 cloud, 2 raindrop, 3 ground, 4 collected water. (Y is up.)\n\
 // Air under a cloud spawns a drop with probability P; drops fall one cell per step and\n\
@@ -242,6 +259,21 @@ fn epidemic_cells(d: GridDimensions) -> Vec<u8> {
         }
     }
     cells
+}
+
+fn cloud_cells(d: GridDimensions) -> Vec<u8> {
+    (0..d.total_cells())
+        .map(|i| {
+            let r = mix(0xC10D ^ i as u64) % 1000;
+            if r < 2 {
+                3
+            } else if r < 300 {
+                1
+            } else {
+                0
+            }
+        })
+        .collect()
 }
 
 fn rain_cells(d: GridDimensions) -> Vec<u8> {
@@ -714,6 +746,29 @@ pub fn all() -> Vec<Sample> {
         }),
     });
 
+    let dc = dims(64, 24, 64);
+    out.push(Sample {
+        file_name: "cloud_formation.caconf",
+        title: "3D cloud formation",
+        description: "Humid air condenses into clouds that drift and dissipate. Humidity and activation are hidden bit-flags in the cell state; only cloud cells (states 4-7) are drawn.",
+        config: config(Spec {
+            dims: dc,
+            boundary: BoundaryMode::Toroidal,
+            script: CLOUDS.to_string(),
+            cells: cloud_cells(dc),
+            palette: PaletteSettings::Discrete(vec![
+                (1, [1.0, 1.0, 1.0, 0.0]),
+                (2, [1.0, 1.0, 1.0, 0.0]),
+                (3, [1.0, 1.0, 1.0, 0.0]),
+                (4, [0.9, 0.93, 1.0, 1.0]),
+                (5, [0.9, 0.93, 1.0, 1.0]),
+                (6, [0.8, 0.85, 1.0, 1.0]),
+                (7, [0.8, 0.85, 1.0, 1.0]),
+            ]),
+            tps: 10.0,
+            front: false,
+        }),
+    });
     let dr = dims(48, 36, 48);
     out.push(Sample {
         file_name: "rain.caconf",
@@ -803,5 +858,23 @@ mod tests {
         }
         assert!(count(&sim, 2) > before, "infection should spread");
         assert!(count(&sim, 3) > 0, "recovered cells should appear");
+    }
+
+    #[test]
+    fn clouds_form_and_persist_without_filling_the_sky() {
+        let s = all()
+            .into_iter()
+            .find(|s| s.file_name == "cloud_formation.caconf")
+            .unwrap();
+        let c = &s.config;
+        let rule = compile_rule(&c.rule_script).unwrap();
+        let mut sim = Simulation::from_cells(c.dims, c.boundary, c.initial_cells.clone()).unwrap();
+        for _ in 0..80 {
+            step_simulation(&mut sim, &rule).unwrap();
+        }
+        let clouds = sim.current().iter().filter(|&&v| v & 4 != 0).count();
+        let total = c.dims.total_cells();
+        assert!(clouds > total / 200, "clouds died out: {clouds}");
+        assert!(clouds < total / 2, "sky is saturated: {clouds}");
     }
 }

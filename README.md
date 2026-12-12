@@ -52,7 +52,13 @@ Rules that read `x()/y()/z()` disable the dead-region skip optimisation.
 ## Samples
 
 `samples/*.caconf` holds ready-made models: Life variants (Gosper gun, R-pentomino, HighLife,
-Day & Night, Seeds, Maze), Brian's Brain, Wireworld, a cyclic CA, a stochastic forest fire, an epidemic (SIRS) and 3D rain, 3D Life,
+Day & Night, Seeds, Maze), Brian's Brain, Wireworld, a cyclic CA, a stochastic forest fire, an epidemic (SIRS), 3D rain and 3D cloud formation, 3D Life,
 3D Generations rules (crystal growth, clouds, pyroclastic, amoeba) and a 3D flood.
 Open one with "Load .caconf". Regenerate with
 `cargo run -p ca-script --example gen_samples -- samples`.
+
+## Hiding states
+
+In the Discrete color mapper, untick a state's checkbox (or give its color alpha 0) to hide it:
+it still simulates and counts as active, but is not drawn. This lets a rule keep hidden flags
+in the cell state, as the cloud-formation sample does.

@@ -66,7 +66,7 @@ fn color_table(palette: &ColorMappingStrategy) -> Vec<[f32; 4]> {
     (0..=u8::MAX).map(|s| palette.color_for(s)).collect()
 }
 
-/// Builds one instance per non-zero cell inside `clip`. The lattice is centered on the
+/// Builds one instance per visible (non-zero state, non-transparent color) cell inside `clip`. The lattice is centered on the
 /// origin; each cell is a unit cube. Z-slices are built in parallel, in order.
 pub fn build_instances(
     cells: &[u8],
@@ -90,8 +90,8 @@ pub fn build_instances(
                     let Some(&state) = cells.get(row + x) else {
                         continue;
                     };
-                    if state != 0 {
-                        let c = colors[usize::from(state)];
+                    let c = colors[usize::from(state)];
+                    if state != 0 && c[3] > 0.0 {
                         out.push(instance_at([x as isize, y as isize, z as isize], dims, c));
                     }
                 }
@@ -127,8 +127,8 @@ pub fn build_ghost_instances(
         let Some(&state) = cells.get(dims.linear_index(src[0], src[1], src[2])) else {
             return;
         };
-        if state != 0 && in_clip(src) {
-            let mut c = colors[usize::from(state)];
+        let mut c = colors[usize::from(state)];
+        if state != 0 && c[3] > 0.0 && in_clip(src) {
             c[3] *= GHOST_ALPHA;
             out.push(instance_at([gx, gy, gz], dims, c));
         }
@@ -453,10 +453,29 @@ mod tests {
     #[test]
     fn colors_come_from_palette() {
         let d = dims(2, 1, 1);
-        let p = ColorMappingStrategy::gradient(1, 3, vec![(0.0, [0.0; 4]), (1.0, [1.0; 4])]);
+        let p = ColorMappingStrategy::gradient(1, 3, vec![(0.0, [0.5; 4]), (1.0, [1.0; 4])]);
         let inst = build_instances(&[1, 3], d, &p, &ClipBounds::full(d));
-        assert_eq!(inst[0].color, [0.0; 4]);
+        assert_eq!(inst[0].color, [0.5; 4]);
         assert_eq!(inst[1].color, [1.0; 4]);
+    }
+
+    #[test]
+    fn hidden_states_produce_no_instances() {
+        let d = dims(4, 1, 1);
+        let p = ColorMappingStrategy::Discrete(
+            [(1, [1.0, 0.0, 0.0, 0.0]), (2, [0.0, 1.0, 0.0, 1.0])]
+                .into_iter()
+                .collect(),
+        );
+        let cells = [1, 2, 1, 2];
+        let inst = build_instances(&cells, d, &p, &ClipBounds::full(d));
+        assert_eq!(inst.len(), 2);
+        assert!(inst.iter().all(|i| i.color == [0.0, 1.0, 0.0, 1.0]));
+        let g = build_ghost_instances(&cells, d, &p, &ClipBounds::full(d));
+        assert!(
+            g.iter().all(|i| i.color[0] == 0.0),
+            "ghosts must skip hidden states too"
+        );
     }
 
     #[test]

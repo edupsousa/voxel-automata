@@ -40,6 +40,11 @@ impl ColorMappingStrategy {
         }
     }
 
+    /// A state whose color has zero alpha is hidden: it is simulated but never drawn.
+    pub fn is_visible(&self, state: u8) -> bool {
+        self.color_for(state)[3] > 0.0
+    }
+
     pub fn color_for(&self, state: u8) -> Rgba {
         match self {
             Self::Discrete(map) => map.get(&state).copied().unwrap_or(FALLBACK_COLOR),
@@ -174,5 +179,20 @@ mod tests {
         assert_eq!(ColorMappingStrategy::from(&PaletteSettings::from(&g)), g);
         let d = ColorMappingStrategy::Discrete(HashMap::from([(3, RED), (200, BLUE)]));
         assert_eq!(ColorMappingStrategy::from(&PaletteSettings::from(&d)), d);
+    }
+
+    #[test]
+    fn zero_alpha_states_are_hidden() {
+        let p = ColorMappingStrategy::Discrete(
+            [(1, [1.0, 0.0, 0.0, 0.0]), (2, [0.0, 1.0, 0.0, 1.0])]
+                .into_iter()
+                .collect(),
+        );
+        assert!(!p.is_visible(1));
+        assert!(p.is_visible(2));
+        assert!(
+            p.is_visible(3),
+            "unlisted states keep the visible fallback color"
+        );
     }
 }

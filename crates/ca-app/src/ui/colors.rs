@@ -116,6 +116,15 @@ pub fn draw(ui: &mut Ui, m: &mut UiModel) {
             let mut remove = None;
             for (i, (state, color)) in c.entries.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
+                    let mut visible = color[3] > 0.0;
+                    if ui
+                        .checkbox(&mut visible, "")
+                        .on_hover_text("Visible")
+                        .changed()
+                    {
+                        color[3] = if visible { 1.0 } else { 0.0 };
+                        changed = true;
+                    }
                     changed |= ui.add(DragValue::new(state).range(1..=255)).changed();
                     changed |= ui.color_edit_button_rgba_unmultiplied(color).changed();
                     if ui.small_button("x").clicked() {
@@ -137,7 +146,7 @@ pub fn draw(ui: &mut Ui, m: &mut UiModel) {
                 c.entries.push((next, [0.8, 0.8, 0.8, 1.0]));
                 changed = true;
             }
-            ui.small("Unlisted states render light gray.");
+            ui.small("Unlisted states render light gray. Untick a state (or set its alpha to 0) to hide it.");
         }
     }
     if changed {
