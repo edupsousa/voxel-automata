@@ -1,0 +1,39 @@
+# 3D Cellular Automata Workbench
+
+Cross-platform (Linux / Windows) workbench for designing, running and rendering 2D and 3D
+cellular automata. Rules are Rhai scripts; simulation runs on a background thread; rendering
+is instanced wgpu with an egui interface. See `docs/requirements.md` (not tracked) for the spec.
+
+```
+crates/ca-core    grid, boundaries, neighborhoods, seeding, snapshots, parallel stepping
+crates/ca-script  sandboxed Rhai engine, rule API, presets
+crates/ca-app     winit + wgpu + egui application
+assets/presets    rule templates (.rhai)
+```
+
+## Common tasks (inside the Rust devShell)
+
+| Command | What it does |
+|---|---|
+| `make run` / `make run-release` | start the workbench |
+| `make ci` | fmt check, clippy (`-D warnings`), all tests |
+| `make windows` | cross-compile `ca-app.exe` (MinGW) |
+| `make windows-run` | build, then run the `.exe` on Windows via WSL interop |
+
+Smoke-test flags: `--frames N`, `--play`, `--ghosts`, `--load FILE`, `--save FILE`.
+
+## Writing rules
+
+```rhai
+fn step(ctx) {            // returns the next state, 0..=255
+    let n = ctx.count_moore_nonzero();   // 26 neighbors (use *_2d_* variants on flat grids)
+    if ctx.state() == 1 { if n >= 5 && n <= 7 { 1 } else { 0 } }
+    else { if n == 6 { 1 } else { 0 } }
+}
+```
+
+API: `state()`, `x() y() z()`, `neighbor(dx,dy,dz)`, `count_moore(s)`, `count_moore_nonzero()`,
+`count_von_neumann(s)`, `count_moore_2d(s)`, `count_moore_2d_nonzero()`.
+Budget: 5000 operations and 8 call levels per cell; no maps, modules, `eval` or I/O.
+Ctrl+R compiles and applies; a failed edit never interrupts the running rule.
+Rules that read `x()/y()/z()` disable the dead-region skip optimisation.

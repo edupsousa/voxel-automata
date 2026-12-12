@@ -459,4 +459,86 @@ mod tests {
         w.send(Command::Play(true));
         drop(w); // must not hang
     }
+
+    /// The spec's final integration checklist, driven headlessly through the worker.
+    #[test]
+    fn end_to_end_workflow_from_the_spec() {
+        use ca_core::snapshot::{Cells, Snapshot, VisualizationSettings};
+        use ca_script::engine::RuleSlot;
+
+        let dims = GridDimensions {
+            width: 40,
+            height: 40,
+            depth: 40,
+        };
+        let w = SimWorker::spawn(dims, BoundaryMode::Toroidal).unwrap();
+
+        // Load the 3D Life preset, seed a random 40^3 cube at 15 %.
+        let mut slot = RuleSlot::new();
+        slot.apply(presets::LIFE_3D_5766.source).unwrap();
+        w.send(Command::SetRule(slot.active().unwrap()));
+        w.send(Command::Seed {
+            kind: SeedKind::Random {
+                seed: 1,
+                density_percent: 15.0,
+            },
+            state: 1,
+        });
+        let seeded = latest(&w, 2);
+        assert!((seeded.active as f64 / 64_000.0 - 0.15).abs() < 0.01);
+
+        // Step 50 ticks.
+        w.send(Command::SetTps(None));
+        for _ in 0..50 {
+            w.send(Command::Step);
+        }
+        let stepped = wait_for(|| w.poll_frame().filter(|f| f.generation == 50));
+
+        // Export a checkpoint.
+        let snap = Snapshot {
+            dims,
+            boundary: BoundaryMode::Toroidal,
+            cells: Cells::U8(stepped.cells.as_ref().clone()),
+            rule_script: slot.active().map(|r| r.source().to_string()),
+            visualization: VisualizationSettings::default(),
+        };
+        let bytes = snap.to_bytes().unwrap();
+
+        // An invalid edit reports line/column and leaves the running rule untouched.
+        let err = slot.apply("fn step(ctx) {\n  let x = ;\n}").unwrap_err();
+        assert_eq!(err.line, Some(2));
+        assert_eq!(
+            slot.active().unwrap().source(),
+            presets::LIFE_3D_5766.source
+        );
+        w.send(Command::Step);
+        let still_running = wait_for(|| w.poll_frame().filter(|f| f.generation == 51));
+        assert_eq!(still_running.dims, dims);
+
+        // Clear, then reload the checkpoint: dimensions, cells and rule all restore.
+        w.send(Command::Seed {
+            kind: SeedKind::Clear,
+            state: 1,
+        });
+        assert_eq!(
+            wait_for(|| w.poll_frame().filter(|f| f.generation == 0)).active,
+            0
+        );
+        let back = Snapshot::from_bytes(&bytes).unwrap();
+        let Cells::U8(cells) = back.cells else {
+            panic!("expected 8-bit cells")
+        };
+        w.send(Command::Load {
+            dims: back.dims,
+            boundary: BoundaryMode::Toroidal,
+            cells,
+        });
+        let restored = wait_for(|| w.poll_frame().filter(|f| f.active > 0));
+        assert_eq!(*restored.cells, *stepped.cells);
+        assert_eq!(restored.dims, dims);
+        assert_eq!(
+            back.rule_script.as_deref(),
+            Some(presets::LIFE_3D_5766.source)
+        );
+    }
 }
