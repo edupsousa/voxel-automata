@@ -16,7 +16,7 @@ glam = "0.34.3"
 pollster = "1.0.3"
 rayon = "1.12.0"
 rfd = "0.18.0"
-wgpu = "31.0.1"
+wgpu = "30"
 winit = "0.30.13"
 
 [lints]

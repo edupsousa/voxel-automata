@@ -2,6 +2,52 @@ mod app;
 mod render;
 mod ui;
 
-fn main() {
-    println!("ca-workbench: not yet implemented");
+use anyhow::Result;
+use winit::event_loop::{ControlFlow, EventLoop};
+
+const USAGE: &str = "\
+ca-workbench (Phase 3 viewer)
+
+USAGE: ca-app [--frames N] [--play]
+
+  --frames N   render N frames, print a summary line, and exit (smoke test)
+  --play       start with the simulation running
+
+KEYS: 1 isometric  2 front (XY)  3 top (XZ)  4 side (ZY)  F frame  B bounding box
+      Space play/pause  N single step  R reset checkerboard
+MOUSE: left-drag orbit  right/middle-drag pan  wheel zoom";
+
+fn parse_args() -> Result<app::Options, String> {
+    let mut opts = app::Options::default();
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--frames" => {
+                let n = args.next().ok_or("--frames needs a value")?;
+                opts.max_frames = Some(n.parse().map_err(|_| format!("bad frame count: {n}"))?);
+            }
+            "--play" => opts.start_playing = true,
+            "-h" | "--help" => return Err(USAGE.to_string()),
+            other => return Err(format!("unknown argument: {other}\n\n{USAGE}")),
+        }
+    }
+    Ok(opts)
+}
+
+fn main() -> Result<()> {
+    let opts = match parse_args() {
+        Ok(o) => o,
+        Err(msg) => {
+            eprintln!("{msg}");
+            std::process::exit(2);
+        }
+    };
+    let event_loop = EventLoop::new()?;
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let mut app = app::App::new(opts);
+    event_loop.run_app(&mut app)?;
+    match app.take_error() {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
