@@ -1,0 +1,370 @@
+# Rule scripting reference
+
+Rules are written in [Rhai](https://rhai.rs), a small Rust-like scripting language. A rule is a
+function named `step` that receives one cell and returns that cell's **next state**. The engine
+calls it once per cell, every generation, always reading the *previous* generation, so the order
+in which cells are visited never matters.
+
+```rhai
+fn step(ctx) {
+    ctx.state()      // a rule that changes nothing
+}
+```
+
+Press **Ctrl+R** in the editor to compile and apply the script. If it has an error, the editor shows
+the message with its line and column, and the previous working rule keeps running.
+
+## Contents
+
+- [The rule function](#the-rule-function)
+- [Cells and states](#cells-and-states)
+- [Reading the cell and its neighbors](#reading-the-cell-and-its-neighbors)
+- [Randomness](#randomness)
+- [Boundaries](#boundaries)
+- [The language in five minutes](#the-language-in-five-minutes)
+- [Limits](#limits)
+- [Performance notes](#performance-notes)
+- [Recipes](#recipes)
+- [Troubleshooting](#troubleshooting)
+
+Every ` ```rhai ` block in this file is compiled by the test suite, so the examples stay valid.
+
+## The rule function
+
+```text
+fn step(ctx) -> int
+```
+
+| Part | Meaning |
+|---|---|
+| `ctx` | A handle to the cell being computed. All the methods below are called on it. |
+| return value | The cell's state in the next generation. Any integer: values are clamped to `0..=255`. |
+
+The script must define exactly one function named `step` with one parameter. You may define
+helper functions too (see [functions](#the-language-in-five-minutes)).
+
+## Cells and states
+
+Each cell holds one state, an integer from `0` to `255`.
+
+- State **`0` is "dead" or empty**. Dead cells are not drawn, and `*_nonzero` counters treat every
+  other state as alive.
+- States `1..=255` are free for you to give meaning to. Many rules use `1` for alive and
+  `2, 3, …` for "dying" or other stages.
+- A state can also pack several flags into its bits, see [bit flags](#bit-flags).
+
+The color mapper decides how each state is drawn and can hide states (untick one in the Discrete
+palette). A hidden state is still simulated, it is only not drawn.
+
+## Reading the cell and its neighbors
+
+All methods are called on `ctx`.
+
+### Cell
+
+| Method | Returns | Description |
+|---|---|---|
+| `ctx.state()` | int | The cell's current state. |
+| `ctx.x()` `ctx.y()` `ctx.z()` | int | The cell's coordinates, from 0. **Y is up.** Using these turns off the [empty-region skip](#performance-notes). |
+| `ctx.neighbor(dx, dy, dz)` | int | State of the cell at offset `(dx, dy, dz)`. Offsets may be any size; out-of-range cells follow the [boundary mode](#boundaries). |
+
+```rhai
+// Falling sand: a grain moves down when the cell below is empty.
+fn step(ctx) {
+    let s = ctx.state();
+    if s == 1 {
+        if ctx.neighbor(0, -1, 0) == 0 { 0 } else { 1 }     // leave if it can fall
+    } else {
+        if ctx.neighbor(0, 1, 0) == 1 { 1 } else { s }      // receive a grain from above
+    }
+}
+```
+
+### Counting neighbors
+
+The counters are fast native code, so prefer them to looping over `neighbor` calls.
+
+| Method | Neighborhood | Counts |
+|---|---|---|
+| `ctx.count_moore(s)` | the 26 cells of the surrounding 3×3×3 cube | neighbors whose state equals `s` |
+| `ctx.count_moore_nonzero()` | same 26 cells | neighbors with any non-zero state |
+| `ctx.count_von_neumann(s)` | the 6 face neighbors (±x, ±y, ±z) | neighbors whose state equals `s` |
+| `ctx.count_moore_2d(s)` | the 8 neighbors in the same `z` layer | neighbors whose state equals `s` |
+| `ctx.count_moore_2d_nonzero()` | same 8 cells | neighbors with any non-zero state |
+
+A state `s` outside `0..=255` matches nothing, so the count is `0`.
+
+> **Use the `_2d` counters on flat grids (depth 1).** On a toroidal lattice of depth 1 the 3D
+> neighborhood wraps onto the same layer and counts every in-plane neighbor three times.
+
+```rhai
+// Conway's Life on a flat grid: B3/S23
+fn step(ctx) {
+    let n = ctx.count_moore_2d_nonzero();
+    if ctx.state() == 1 {
+        if n == 2 || n == 3 { 1 } else { 0 }
+    } else {
+        if n == 3 { 1 } else { 0 }
+    }
+}
+```
+
+```rhai
+// 3D Life 5766: survive with 5..7 neighbors, birth with 6.
+fn step(ctx) {
+    let n = ctx.count_moore_nonzero();
+    if ctx.state() == 1 {
+        if n >= 5 && n <= 7 { 1 } else { 0 }
+    } else {
+        if n == 6 { 1 } else { 0 }
+    }
+}
+```
+
+## Randomness
+
+| Method | Returns | Description |
+|---|---|---|
+| `ctx.random()` | float | Uniform in `[0, 1)`. |
+| `ctx.chance(p)` | bool | `true` with probability `p` (a float; `0.0` never, `1.0` always). |
+| `ctx.random_int(n)` | int | Uniform in `0..n`. Returns `0` when `n <= 0`. |
+
+Randomness is **reproducible**. Each draw depends only on the generation number, the cell's
+position and how many draws that cell has already made this step. So Reset replays exactly the
+same run, and thread timing never changes a result. Two cells never share a stream, and every
+generation gets a fresh one.
+
+```rhai
+// Forest fire: 0 empty, 1 tree, 2 burning.
+fn step(ctx) {
+    let growth = 0.01;       // chance an empty cell grows a tree
+    let lightning = 0.00005; // chance a tree is struck
+    let s = ctx.state();
+    if s == 2 { 0 }
+    else if s == 1 {
+        if ctx.count_moore_2d(2) > 0 || ctx.chance(lightning) { 2 } else { 1 }
+    }
+    else if ctx.chance(growth) { 1 } else { 0 }
+}
+```
+
+```rhai
+// A noisy rule: each cell picks one of three states at random each generation.
+fn step(ctx) {
+    ctx.random_int(3)
+}
+```
+
+## Boundaries
+
+What a neighbor lookup returns outside the lattice depends on the boundary mode, chosen in the
+left panel and stored in `.caconf` files.
+
+| Mode | Behavior |
+|---|---|
+| **Toroidal** | Coordinates wrap around, so opposite faces touch. |
+| **Bounded** | Outside cells read as a fixed *border state* (default `0`). |
+
+The rule itself never has to handle the edge: `neighbor` and the counters do it for you.
+
+## The language in five minutes
+
+Rhai syntax is close to Rust or JavaScript. The parts you need:
+
+```rhai
+fn describe(n) {                       // helper functions take values and return the last expression
+    if n > 3 { 1 } else { 0 }
+}
+
+fn step(ctx) {
+    let n = ctx.count_moore_nonzero(); // variables: let
+    let alive = ctx.state() != 0;      // comparison: == != < <= > >=
+    let a = n > 2 && alive;            // logic: && || !
+    let total = 0;
+    for i in 0..3 {                    // loops: for / while / loop, with break and continue
+        total += i;                    // 0..3 is 0,1,2 and 0..=3 is 0,1,2,3
+    }
+    if a { return 1; }                 // early return
+    describe(n) + total - total        // the last expression (no semicolon) is the result
+}
+```
+
+- `if`/`else` is an **expression**: `let x = if c { 1 } else { 2 };`.
+- Integers are 64-bit and floats are 64-bit. Mixing them needs a conversion: `n.to_float()`,
+  `x.to_int()`.
+- Operators: `+ - * / %`, `**` (power), bitwise `& | ^ << >>`, and compound forms such as `+=`.
+- Arrays exist (`[1, 2, 3]`, `a[i]`, `a.len()`), strings too, but rarely help in a rule.
+- Comments: `// line` and `/* block */`.
+
+### Bit flags
+
+A state can hold several yes/no flags, one per bit. Test with `&`, set by adding the bit value.
+
+```rhai
+// Bits: 1 = humid, 2 = active, 4 = cloud. States 0..7 hold any combination.
+fn step(ctx) {
+    let s = ctx.state();
+    let humid = (s & 1) != 0;
+    let cloud = (s & 4) != 0;
+    let next = 0;
+    if humid { next += 1; }
+    if cloud && !ctx.chance(0.05) { next += 4; }
+    next
+}
+```
+
+Hide the flag-only states in the palette (see the cloud-formation sample) so only the ones you
+want to see are drawn.
+
+### Things that differ from what you may expect
+
+- **Functions cannot see global variables or constants.** Put tunable numbers at the top of
+  `step` as `let` variables, or pass them as arguments.
+- **No maps** (`#{ ... }`), **no `eval`**, **no `import`**, no printing and no file access.
+- Top-level statements outside functions do not run. Only `fn` definitions are used.
+- An `if` used as the last expression needs both branches, or the result is `()` (nothing),
+  which counts as an error. Return a value on every path.
+
+## Limits
+
+Scripts run in a sandbox so a mistake cannot freeze the app.
+
+| Limit | Value | When exceeded |
+|---|---|---|
+| Operations per cell, per generation | 5000 | the step fails |
+| Nested function calls | 8 | the step fails |
+| String length | 128 | error |
+| Array length | 64 | error |
+| Expression nesting | 16 inside a function | compile error "exceeds maximum complexity" |
+
+A runtime failure stops the simulation and names the cell, for example
+`rule failed at cell (3, 4, 5): ...`. The grid is left exactly as it was before the failing step.
+
+If you hit "maximum complexity", split a long `||` chain, a deeply nested `if`, or a big
+arithmetic expression into several statements or small helper functions.
+
+## Performance notes
+
+- **Empty-region skip.** If the rule returns `0` for a cell with state `0` and no live
+  neighbors, the engine skips empty regions entirely, which makes sparse patterns much faster.
+  This is detected automatically when the script is compiled. It is switched off when the rule
+  reads `x()`, `y()` or `z()`, or uses any [random function](#randomness), because then an empty
+  cell's result is no longer predictable.
+- Prefer the counters (`count_*`) over many `neighbor` calls: they are native and take a fast
+  path for interior cells.
+- Each operation counts toward the 5000 budget, so tight loops over big ranges are
+  expensive and may hit the limit.
+
+## Recipes
+
+### Generations rules (S/B/states)
+
+Many 3D rules are written `S/B/N`: survive counts, birth counts and number of states. State 1 is
+alive, states `2..N-1` count down to death, and only state 1 counts as a neighbor.
+
+```rhai
+// "Amoeba" S9-26 / B5-7,12-13,15 / 5 states, Moore neighborhood.
+fn in_set(n, lo, hi) { n >= lo && n <= hi }
+
+fn step(ctx) {
+    let s = ctx.state();
+    let n = ctx.count_moore(1);
+    if s == 0 {
+        if in_set(n, 5, 7) || in_set(n, 12, 13) || n == 15 { 1 } else { 0 }
+    } else if s == 1 {
+        if in_set(n, 9, 26) { 1 } else { 2 }
+    } else if s + 1 < 5 { s + 1 } else { 0 }
+}
+```
+
+### Brian's Brain (3 states)
+
+```rhai
+// 0 off, 1 on, 2 dying. An off cell with exactly two 'on' neighbors turns on.
+fn step(ctx) {
+    let s = ctx.state();
+    if s == 1 { 2 }
+    else if s == 2 { 0 }
+    else if ctx.count_moore_2d(1) == 2 { 1 } else { 0 }
+}
+```
+
+### Epidemic (stochastic, 2D)
+
+```rhai
+// 1 susceptible, 2 infected, 3 recovered and immune. Immunity fades over time.
+fn step(ctx) {
+    let infect = 0.18;
+    let recover = 0.2;
+    let fade = 0.04;
+    let s = ctx.state();
+    if s == 1 {
+        let n = ctx.count_moore_2d(2);
+        let i = 0;
+        while i < n {
+            if ctx.chance(infect) { return 2; }
+            i += 1;
+        }
+        1
+    }
+    else if s == 2 { if ctx.chance(recover) { 3 } else { 2 } }
+    else if s == 3 { if ctx.chance(fade) { 1 } else { 3 } }
+    else { 0 }
+}
+```
+
+### Gravity and rain (3D, Y is up)
+
+```rhai
+// 0 air, 1 cloud, 2 raindrop, 3 ground, 4 water. Drops spawn under clouds, fall, and pool.
+fn step(ctx) {
+    let s = ctx.state();
+    if s == 0 {
+        let above = ctx.neighbor(0, 1, 0);
+        if above == 2 { 2 } else if above == 1 && ctx.chance(0.004) { 2 } else { 0 }
+    }
+    else if s == 2 {
+        let below = ctx.neighbor(0, -1, 0);
+        if below == 0 { 0 } else if below == 3 || below == 4 { 4 } else { 2 }
+    }
+    else { s }
+}
+```
+
+### Growing from a single cell
+
+Seed with **Point**, then use a rule where a cell is born when it has a live face neighbor:
+
+```rhai
+fn step(ctx) {
+    if ctx.state() == 1 { 1 }
+    else if ctx.count_von_neumann(1) > 0 { 1 }
+    else { 0 }
+}
+```
+
+### Position-dependent rules
+
+`x()`, `y()` and `z()` let a rule treat regions differently, at the cost of the empty-region skip.
+
+```rhai
+// Cells below y = 10 are frozen rock (state 9); everything else is a coin flip.
+fn step(ctx) {
+    if ctx.y() < 10 { 9 } else if ctx.chance(0.5) { 1 } else { 0 }
+}
+```
+
+More complete models live in `samples/`, generated from `crates/ca-script/src/samples.rs`.
+
+## Troubleshooting
+
+| Message | Cause and fix |
+|---|---|
+| `script must define fn step(ctx)` | The function is missing, misspelled, or takes a different number of parameters. |
+| `Variable not found: NAME` | Functions cannot see globals. Make it a `let` inside the function or pass it in. |
+| `Function not found: ...` | A misspelled method, or a wrong argument type, such as passing a float to `count_moore`. |
+| `Expression exceeds maximum complexity` | Break the expression into statements or helper functions. |
+| `Too many operations` | The 5000-operation budget ran out. Use the counters instead of long loops. |
+| Result is `()` / a type error | A branch returns nothing. Make sure every path ends in an integer. |
+| Nothing is drawn | Everything is dead, or the states you use are hidden in the palette. |
+| A flat grid behaves oddly on a torus | Use the `_2d` counters when depth is 1. |

@@ -32,6 +32,8 @@ Smoke-test flags: `--frames N`, `--play`, `--ghosts`, `--load FILE`, `--save FIL
 
 ## Writing rules
 
+Full reference with examples: [`docs/scripting.md`](docs/scripting.md).
+
 ```rhai
 fn step(ctx) {            // returns the next state, 0..=255
     let n = ctx.count_moore_nonzero();   // 26 neighbors (use *_2d_* variants on flat grids)
