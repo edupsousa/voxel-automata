@@ -4,6 +4,15 @@ Cross-platform (Linux / Windows) workbench for designing, running and rendering 
 cellular automata. Rules are Rhai scripts; simulation runs on a background thread; rendering
 is instanced wgpu with an egui interface. See `docs/requirements.md` (not tracked) for the spec.
 
+![Pyroclastic: a 3D rule with ten states and a color gradient](docs/img/pyroclastic.png)
+
+| | |
+|---|---|
+| ![Rain falling from clouds onto terrain](docs/img/rain.png) | ![Crystal growth](docs/img/crystal_growth.png) |
+
+Above: the `pyroclastic`, `rain` and `crystal_growth` samples. Regenerate the images
+with `make screenshots` (uses `--screenshot FILE`, see below).
+
 ```
 crates/ca-core    grid, boundaries, neighborhoods, seeding, snapshots, parallel stepping
 crates/ca-script  sandboxed Rhai engine, rule API, presets
@@ -21,7 +30,8 @@ assets/presets    rule templates (.rhai)
 | `make windows-run` | build, then run the `.exe` on Windows via WSL interop |
 
 Smoke-test flags: `--frames N`, `--play`, `--ghosts`, `--load FILE`, `--save FILE`,
-`--config FILE`, `--save-config FILE`.
+`--config FILE`, `--save-config FILE`, `--screenshot FILE` (PNG of the window after
+`--frames N`, default 120).
 
 UI scale: set `CA_UI_SCALE=2` (0.5–4) to enlarge the interface when the compositor
 reports no HiDPI scale (WSLg), e.g. `CA_UI_SCALE=2 make run`.

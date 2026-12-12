@@ -63,6 +63,15 @@ pub struct Renderer {
     depth_view: wgpu::TextureView,
     show_bounding_box: bool,
     show_ghosts: bool,
+    capture_next: bool,
+    captured: Option<Capture>,
+}
+
+/// A copy of one rendered frame, as tightly packed RGBA8.
+pub struct Capture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
 }
 
 fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
@@ -123,6 +132,8 @@ impl Renderer {
             depth_view: create_depth_view(device, gpu.config.width, gpu.config.height),
             show_bounding_box: true,
             show_ghosts: false,
+            capture_next: false,
+            captured: None,
         }
     }
 
@@ -163,6 +174,77 @@ impl Renderer {
 
     pub fn set_show_bounding_box(&mut self, show: bool) {
         self.show_bounding_box = show;
+    }
+
+    /// Asks for the next drawn frame to be copied back for a screenshot.
+    pub fn request_capture(&mut self) {
+        self.capture_next = true;
+    }
+
+    /// Returns the frame copied after `request_capture`, once available.
+    pub fn take_capture(&mut self) -> Option<Capture> {
+        self.captured.take()
+    }
+
+    /// Reads the surface texture back to the CPU (blocking).
+    fn read_back(
+        gpu: &GpuContext,
+        frame: &wgpu::Texture,
+        encoder: wgpu::CommandEncoder,
+    ) -> Option<Capture> {
+        let (w, h) = (gpu.config.width, gpu.config.height);
+        let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("capture"),
+            size: u64::from(row) * u64::from(h),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = encoder;
+        encoder.copy_texture_to_buffer(
+            frame.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        gpu.queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        rx.recv().ok()?.ok()?;
+        let data = buf.slice(..).get_mapped_range().ok()?;
+        let bgra = matches!(
+            gpu.config.format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h as usize {
+            let line = &data[y * row as usize..y * row as usize + (w * 4) as usize];
+            for px in line.as_chunks::<4>().0 {
+                if bgra {
+                    rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                } else {
+                    rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                }
+            }
+        }
+        Some(Capture {
+            width: w,
+            height: h,
+            rgba,
+        })
     }
 
     /// Draws one frame: the 3D scene inside `viewport` (physical pixels), then `overlay`
@@ -246,8 +328,13 @@ impl Renderer {
             size_px: [gpu.config.width, gpu.config.height],
             extra_buffers: &mut extra,
         });
-        gpu.queue
-            .submit(extra.into_iter().chain([encoder.finish()]));
+        if std::mem::take(&mut self.capture_next) {
+            gpu.queue.submit(extra);
+            self.captured = Self::read_back(gpu, &frame.texture, encoder);
+        } else {
+            gpu.queue
+                .submit(extra.into_iter().chain([encoder.finish()]));
+        }
         gpu.queue.present(frame);
         if reconfigure {
             gpu.surface.configure(&gpu.device, &gpu.config);

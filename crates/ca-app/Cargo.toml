@@ -13,6 +13,7 @@ egui = { version = "0.38.0", features = ["default_fonts"] }
 egui-wgpu = "0.38.0"
 egui-winit = "0.38.0"
 glam = "0.34.3"
+png = "0.18.1"
 pollster = "1.0.3"
 rayon = "1.12.0"
 rfd = "0.18.0"

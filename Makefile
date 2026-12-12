@@ -4,11 +4,12 @@ CARGO       ?= cargo
 WIN_TARGET  ?= x86_64-pc-windows-gnu
 APP         := ca-app
 FRAMES      ?= 120
+SHOT_FRAMES ?= 200
 WIN_EXE     := target/$(WIN_TARGET)/release/$(APP).exe
 
 .DEFAULT_GOAL := help
 .PHONY: help build release run run-release smoke check fmt fmt-check clippy test test-core \
-        test-script miri ci windows windows-run windows-check dist-windows clean
+        test-script miri ci screenshots windows windows-run windows-check dist-windows clean
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z_-]+:.*##/ {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -29,6 +30,17 @@ run-release: ## Run the viewer (optimized)
 
 smoke: ## Smoke test: render FRAMES frames (default 120), print stats, exit
 	$(CARGO) run -q -p $(APP) --release -- --frames $(FRAMES)
+
+SHOTS ?= pyroclastic rain crystal_growth brians_brain
+
+screenshots: ## Render README screenshots of sample models into docs/img (UI_SCALE=2)
+	@mkdir -p docs/img
+	$(CARGO) build -q -p $(APP) --release
+	@for n in $(SHOTS); do \
+	  echo "docs/img/$$n.png"; \
+	  CA_UI_SCALE=$${UI_SCALE:-2} target/release/$(APP) --config samples/$$n.caconf --play \
+	    --frames $(SHOT_FRAMES) --screenshot docs/img/$$n.png >/dev/null || exit 1; \
+	done
 
 ## ---- Quality ---------------------------------------------------------------
 

@@ -28,6 +28,7 @@ use winit::window::{Window, WindowId};
 
 const ORBIT_RADIANS_PER_PX: f32 = 0.005;
 const PIXELS_PER_SCROLL_NOTCH: f32 = 40.0;
+const SCREENSHOT_FRAMES: u64 = 120;
 const DEFAULT_SIZE: usize = 40;
 const DEFAULT_SNAPSHOT_NAME: &str = "simulation_checkpoint.casnap";
 
@@ -44,6 +45,8 @@ pub struct Options {
     pub config: Option<PathBuf>,
     /// Configuration to write when `max_frames` is reached.
     pub save_config: Option<PathBuf>,
+    /// PNG to write from the last frame (`--frames`, default 120).
+    pub screenshot: Option<PathBuf>,
 }
 
 pub struct App {
@@ -773,7 +776,21 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                if self.opts.screenshot.is_some()
+                    && s.frames + 1 >= self.opts.max_frames.unwrap_or(SCREENSHOT_FRAMES)
+                {
+                    s.renderer.request_capture();
+                }
                 s.redraw();
+                if let Some(path) = &self.opts.screenshot
+                    && let Some(cap) = s.renderer.take_capture()
+                {
+                    if let Err(e) = write_png(path, &cap) {
+                        self.error = Some(e);
+                    }
+                    event_loop.exit();
+                    return;
+                }
                 if let Some(max) = self.opts.max_frames
                     && s.frames >= max
                 {
@@ -810,4 +827,13 @@ impl ApplicationHandler for App {
             _ => {}
         }
     }
+}
+
+fn write_png(path: &std::path::Path, cap: &crate::render::Capture) -> anyhow::Result<()> {
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut enc = png::Encoder::new(file, cap.width, cap.height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()?.write_image_data(&cap.rgba)?;
+    Ok(())
 }

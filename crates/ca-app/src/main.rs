@@ -10,7 +10,7 @@ const USAGE: &str = "\
 ca-workbench (Phase 3 viewer)
 
 USAGE: ca-app [--frames N] [--play] [--ghosts] [--load FILE] [--save FILE]
-               [--config FILE] [--save-config FILE]
+               [--config FILE] [--save-config FILE] [--screenshot FILE]
 
   --frames N   render N frames, print a summary line, and exit (smoke test)
   --play       start with the simulation running
@@ -19,6 +19,7 @@ USAGE: ca-app [--frames N] [--play] [--ghosts] [--load FILE] [--save FILE]
   --save FILE  write a .casnap when --frames completes
   --config FILE       load a .caconf (full workbench setup) at startup
   --save-config FILE  write a .caconf when --frames completes
+  --screenshot FILE   save a PNG of the window after --frames N (default 120), then exit
 
 KEYS: 1 isometric  2 front (XY)  3 top (XZ)  4 side (ZY)  F frame
       Space play/pause  N single step  R reset to initial state
@@ -32,6 +33,9 @@ fn parse_args() -> Result<app::Options, String> {
             "--frames" => {
                 let n = args.next().ok_or("--frames needs a value")?;
                 opts.max_frames = Some(n.parse().map_err(|_| format!("bad frame count: {n}"))?);
+            }
+            "--screenshot" => {
+                opts.screenshot = Some(args.next().ok_or("--screenshot needs a path")?.into());
             }
             "--play" => opts.start_playing = true,
             "--ghosts" => opts.show_ghosts = true,

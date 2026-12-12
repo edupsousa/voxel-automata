@@ -115,9 +115,11 @@ pub fn draw(ui: &mut Ui, m: &mut UiModel, metrics: &Metrics, out: &mut Vec<Actio
         ui.heading("Rhai Rule Script");
         egui::ComboBox::from_id_salt("preset")
             .selected_text(
+                // Name the preset only while the editor still holds its exact source.
                 presets::ALL
-                    .get(m.preset_index)
-                    .map_or("Presets", |p| p.name),
+                    .iter()
+                    .find(|p| p.source == m.script)
+                    .map_or("Custom script", |p| p.name),
             )
             .show_ui(ui, |ui| {
                 for (i, p) in presets::ALL.iter().enumerate() {
