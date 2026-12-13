@@ -246,10 +246,15 @@ if next_cld && ctx.chance(0.03) { next_cld = false; }\n    \
 if ctx.chance(0.002) { next_hum = true; }\n    if ctx.chance(0.0002) { next_act = true; }\n    \
 let out = 0;\n    if next_hum { out += 1; }\n    if next_act { out += 2; }\n    if next_cld { out += 4; }\n    out\n}\n";
 
-/// 3D rain: drops fall, soak into ground whose moisture spreads, and surplus water runs downhill.
+/// 3D rain: storms come and go, wind shifts, drops fall, soak into ground whose moisture spreads,
+/// and surplus water runs downhill.
 const RAIN: &str = r#"// Rain. (Y is up.)
 // 0 air, 1 cloud, 2 raindrop, 3..6 ground (3 dry ... 6 saturated), 7 water,
 // 8 water being absorbed, 9..12 water about to slide (+x, -x, +z, -z).
+//
+// Weather lives in globals that `tick` updates once per generation: `rain` (the chance that air
+// under a cloud spawns a drop) swells and fades in storms, and the wind (`wind_x`, `wind_z`,
+// each -1, 0 or 1) shifts every so often. A drop falls one cell and drifts one cell downwind.
 //
 // A cell can only rewrite itself, so a slide takes two steps: the water cell announces its
 // direction (9..12), then the air cell it points at becomes water and the announcer vanishes.
@@ -261,29 +266,64 @@ fn wet(s) { s == 7 || s >= 8 }
 fn isg(s) { s >= 3 && s <= 6 }
 fn gm(s) { if s >= 3 && s <= 6 { s - 3 } else { -1 } }
 
-const P = 0.012;       // chance per step that air under a cloud spawns a drop
+const STORM_PERIOD = 300; // generations from one calm spell to the next
+const R_MIN = 0.0005;     // chance per step that air under a cloud spawns a drop, between storms
+const R_MAX = 0.04;       // ... at the height of a storm
+const WIND_EVERY = 150;   // generations between wind changes
 const ABSORB = 0.3;    // chance per step that water soaks into totally dry ground
 const D_DOWN = 0.04;   // chance per step that moisture seeps one cell down
 const D_SIDE = 0.02;   // chance per step that moisture creeps sideways
 const DRY = 0.004;     // chance per step that exposed ground loses a moisture level
 const LEVEL = 0.5;     // chance per step that piled-up water spreads sideways
 
+fn init(g) {
+    g.set("rain", R_MIN);
+    g.set("wind_x", 0);
+    g.set("wind_z", 0);
+}
+
+fn tick(g) {
+    let gen = g.generation();
+    let s = sin(3.14159 * (gen % STORM_PERIOD).to_float() / STORM_PERIOD.to_float());
+    g.set("rain", R_MIN + (R_MAX - R_MIN) * s * s * s * s);
+    if gen % WIND_EVERY == 0 {
+        let w = g.random_int(5);          // 0 calm, then +x, -x, +z, -z
+        g.set("wind_x", if w == 1 { 1 } else if w == 2 { -1 } else { 0 });
+        g.set("wind_z", if w == 3 { 1 } else if w == 4 { -1 } else { 0 });
+    }
+}
+
+// Will a drop land in the air cell at offset (ox, oz)? A drop moves one cell downwind and down,
+// or straight down when the wind-blown cell is taken. The cell and the drop work out the same
+// answer from the same cells.
+fn drop_at(ctx, ox, oz, wx, wz) {
+    if (wx != 0 || wz != 0) && ctx.neighbor(ox - wx, 1, oz - wz) == 2 { return true; }
+    if ctx.neighbor(ox, 1, oz) != 2 { return false; }
+    (wx == 0 && wz == 0) || ctx.neighbor(ox + wx, 0, oz + wz) != 0
+}
+
 fn step(ctx) {
     let s = ctx.state();
     let above = ctx.neighbor(0, 1, 0);
     let below = ctx.neighbor(0, -1, 0);
+    let wx = ctx.global("wind_x");
+    let wz = ctx.global("wind_z");
 
     if s == 0 {
         // Water sliding in from the side (a drop landing here wins the tie).
-        if above != 2 {
-            if ctx.neighbor(-1, 0, 0) == 9 || ctx.neighbor(1, 0, 0) == 10 { return 7; }
-            if ctx.neighbor(0, 0, -1) == 11 || ctx.neighbor(0, 0, 1) == 12 { return 7; }
-        }
-        if above == 2 { return 2; }
-        if above == 1 && ctx.chance(P) { return 2; }
+        if drop_at(ctx, 0, 0, wx, wz) { return 2; }
+        if ctx.neighbor(-1, 0, 0) == 9 || ctx.neighbor(1, 0, 0) == 10 { return 7; }
+        if ctx.neighbor(0, 0, -1) == 11 || ctx.neighbor(0, 0, 1) == 12 { return 7; }
+        if above == 1 && ctx.chance(ctx.global("rain")) { return 2; }
         return 0;
     }
-    if s == 2 { return if below == 0 { 0 } else { 7 }; }
+    if s == 2 {
+        if wx == 0 && wz == 0 { return if below == 0 { 0 } else { 7 }; }
+        if ctx.neighbor(wx, -1, wz) == 0 { return 0; }          // drifts downwind
+        if below != 0 { return 7; }                              // lands
+        // Falls straight down, unless another drop is arriving there first.
+        return if ctx.neighbor(-wx, 0, -wz) == 2 { 2 } else { 0 };
+    }
     if isg(s) {
         let m = s - 3;
         if above == 8 { return s + 1; }
@@ -310,7 +350,7 @@ fn step(ctx) {
         // Leave if the target is still free, otherwise stay as water.
         let d = s - 9;
         if ctx.neighbor(dx(d), 0, dz(d)) != 0 { return 7; }
-        return if ctx.neighbor(dx(d), 1, dz(d)) == 2 { 7 } else { 0 };
+        return if drop_at(ctx, dx(d), dz(d), wx, wz) { 7 } else { 0 };
     }
     if s != 7 { return s; }
 
@@ -990,7 +1030,7 @@ pub fn all() -> Vec<Sample> {
     out.push(Sample {
         file_name: "rain.caconf",
         title: "3D rain",
-        description: "Patchy clouds release raindrops. Dry ground soaks them up and the moisture seeps into deeper and neighboring soil, which then absorbs less. Once the soil is wet, water runs downhill and floods over the rims of basins. Darker brown is wetter soil.",
+        description: "Storms come and go over patchy clouds, and a wind that shifts now and then pushes the raindrops sideways. Dry ground soaks them up and the moisture seeps into deeper and neighboring soil, which then absorbs less. Once the soil is wet, water runs downhill and floods over the rims of basins. Darker brown is wetter soil.",
         config: config(Spec {
             dims: dr,
             boundary: BoundaryMode::Bounded { border_state: 3 },
@@ -1139,10 +1179,22 @@ mod tests {
         let count =
             |sim: &Simulation, f: fn(u8) -> bool| sim.current().iter().filter(|&&v| f(v)).count();
         let mut max_water = 0;
+        let (mut min_rain, mut max_rain, mut windy) = (f64::MAX, 0.0f64, false);
         for _ in 0..400 {
             step_simulation(&mut sim, &rule, &mut state).unwrap();
             max_water = max_water.max(count(&sim, |v| v >= 7));
+            let g = state.globals();
+            let rain = g.get("rain").unwrap().as_f64();
+            min_rain = min_rain.min(rain);
+            max_rain = max_rain.max(rain);
+            windy |= g.get("wind_x").unwrap().as_f64() != 0.0
+                || g.get("wind_z").unwrap().as_f64() != 0.0;
         }
+        assert!(
+            min_rain < 0.005 && max_rain > 0.03,
+            "storms: {min_rain}..{max_rain}"
+        );
+        assert!(windy, "the wind should blow at some point");
         assert!(max_water > 0, "water should collect");
         // Moisture reaches ground cells that were never under a raindrop: it seeps downward.
         let d = c.dims;
