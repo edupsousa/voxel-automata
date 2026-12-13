@@ -89,6 +89,15 @@ fn camera(d: GridDimensions, front: bool) -> CameraSettings {
     }
 }
 
+/// Looks straight down the Y axis (the app's Top preset), for models laid out on the XZ plane.
+fn top_view(mut c: WorkbenchConfig) -> WorkbenchConfig {
+    if let Some(cam) = c.camera.as_mut() {
+        cam.yaw = 0.0;
+        cam.pitch = std::f32::consts::FRAC_PI_2 - 0.001;
+    }
+    c
+}
+
 fn gradient(min: u16, max: u16, stops: &[(f32, Rgba)]) -> PaletteSettings {
     PaletteSettings::Gradient {
         min_state: min,
@@ -384,6 +393,117 @@ fn rain_cells(d: GridDimensions) -> Vec<u8> {
             if cloud > 0.4 {
                 cells[d.linear_index(x, d.height - 3, z)] = 1;
                 cells[d.linear_index(x, d.height - 4, z)] = 1;
+            }
+        }
+    }
+    cells
+}
+
+/// Nagel-Schreckenberg highway with lane changes. Even generations change lanes, odd ones
+/// drive forward; `random_at` lets a car and the cell it lands on agree on its dawdling.
+const HIGHWAY: &str = r#"// Multi-lane Nagel-Schreckenberg traffic. Lanes run along x (wrapping), one per z row;
+// y=0 is road, cars drive at y=1. 0 empty, 1..6 car going 0..5 cells per step, 13 road,
+// 14 guard rail. Even generations change lanes, odd generations drive forward.
+fn car(s) { s >= 1 && s <= 6 }
+
+// Free cells ahead (up to 5) of whatever sits at lane offset oz.
+fn gap_at(ctx, oz) { ctx.distance_to(0, 0, oz, 1, 0, 0, 5) - 1 }
+
+// Speed after accelerating and braking for the gap: s is the car's state (speed + 1).
+fn accel(s, gap) {
+    let a = if s < 5 { s } else { 5 };
+    if a > gap { gap } else { a }
+}
+
+// Does the car at lane offset oz want to move into lane oz + side?
+fn wants(ctx, oz, side) {
+    let s = ctx.neighbor(0, 0, oz);
+    if !car(s) { return false; }
+    let gap = gap_at(ctx, oz);
+    if gap >= (if s < 5 { s } else { 5 }) { return false; }      // not held up
+    if ctx.neighbor(0, 0, oz + side) != 0 { return false; }      // lane taken
+    if gap_at(ctx, oz + side) <= gap { return false; }           // no better there
+    let b = ctx.distance_to(0, 0, oz + side, -1, 0, 0, 5);
+    if b <= 5 && ctx.neighbor(-b, 0, oz + side) >= b { return false; } // would cut someone off
+    ctx.random_at(0, 0, oz) < 0.7
+}
+
+fn step(ctx) {
+    let P = 0.25;
+    let s = ctx.state();
+    if s >= 13 { return s; }
+    if ctx.generation() % 2 == 0 {
+        if s == 0 {
+            // Lower-z neighbors that want in win; a car prefers +z when both sides suit it.
+            if wants(ctx, -1, 1) { return ctx.neighbor(0, 0, -1); }
+            if wants(ctx, 1, -1) && !wants(ctx, 1, 1) { return ctx.neighbor(0, 0, 1); }
+            return 0;
+        }
+        if wants(ctx, 0, 1) { return 0; }
+        if wants(ctx, 0, -1) && !wants(ctx, -2, 1) { return 0; }
+        return s;
+    }
+    if s == 0 {
+        // Is there a car behind that ends its move exactly here?
+        let k = ctx.distance_to(-1, 0, 0, 5);
+        if k > 5 { return 0; }
+        let sb = ctx.neighbor(-k, 0, 0);
+        if !car(sb) { return 0; }
+        let gap = k + ctx.distance_to(1, 0, 0, 5) - 1;
+        let a = accel(sb, gap);
+        if a > 0 && ctx.random_at(-k, 0, 0) < P { a -= 1; }
+        return if a == k { 1 + a } else { 0 };
+    }
+    let a = accel(s, gap_at(ctx, 0));
+    if a > 0 && ctx.random_at(0, 0, 0) < P { a -= 1; }
+    if a == 0 { 1 } else { 0 }
+}
+"#;
+
+/// Biham-Middleton-Levine: red cars drive +x, blue cars +z, taking turns.
+const BML: &str = r#"// Biham-Middleton-Levine traffic on a torus. 1 red car (+x), 2 blue car (+z).
+// Red cars move on even generations and blue cars on odd ones. A car moves when the cell ahead
+// is free; that cell pulls it in by looking one cell back, so both sides agree.
+fn step(ctx) {
+    let s = ctx.state();
+    let red = ctx.generation() % 2 == 0;
+    if red {
+        if s == 0 { return if ctx.neighbor(-1, 0, 0) == 1 { 1 } else { 0 }; }
+        if s == 1 { return if ctx.neighbor(1, 0, 0) == 0 { 0 } else { 1 }; }
+    } else {
+        if s == 0 { return if ctx.neighbor(0, 0, -1) == 2 { 2 } else { 0 }; }
+        if s == 2 { return if ctx.neighbor(0, 0, 1) == 0 { 0 } else { 2 }; }
+    }
+    s
+}
+"#;
+
+fn highway_cells(d: GridDimensions) -> Vec<u8> {
+    let mut cells = vec![0u8; d.total_cells()];
+    for z in 0..d.depth {
+        let rail = z == 0 || z == d.depth - 1;
+        for x in 0..d.width {
+            cells[d.linear_index(x, 0, z)] = 13;
+            if rail {
+                cells[d.linear_index(x, 1, z)] = 14;
+                continue;
+            }
+            let r = mix((z * d.width + x) as u64 ^ 0x7121) >> 11;
+            if (r as f64 / (1u64 << 53) as f64) < 0.2 {
+                cells[d.linear_index(x, 1, z)] = 1;
+            }
+        }
+    }
+    cells
+}
+
+fn bml_cells(d: GridDimensions, density: f64) -> Vec<u8> {
+    let mut cells = vec![0u8; d.total_cells()];
+    for z in 0..d.depth {
+        for x in 0..d.width {
+            let r = (mix((z * d.width + x) as u64 ^ 0xB31) >> 11) as f64 / (1u64 << 53) as f64;
+            if r < density {
+                cells[d.linear_index(x, 0, z)] = if r < density / 2.0 { 1 } else { 2 };
             }
         }
     }
@@ -891,6 +1011,44 @@ pub fn all() -> Vec<Sample> {
             front: false,
         }),
     });
+    let dh = dims(120, 2, 10);
+    let mut hw = vec![(13u16, [0.45, 0.45, 0.5, 1.0]), (14, [0.7, 0.7, 0.72, 1.0])];
+    for i in 0..6u16 {
+        let t = i as f32 / 5.0;
+        hw.push((1 + i, [0.95 - 0.8 * t, 0.15 + 0.7 * t, 0.15, 1.0]));
+    }
+    out.push(Sample {
+        file_name: "traffic_highway.caconf",
+        title: "Highway traffic (Nagel-Schreckenberg)",
+        description: "Eight ring-road lanes between guard rails, seen from above. Cars accelerate, brake for the car ahead, dawdle at random and switch lanes when held up, so stop-and-go waves drift backward through the traffic. Red is stopped, green is fast.",
+        config: top_view(config(Spec {
+            dims: dh,
+            boundary: BoundaryMode::Toroidal,
+            script: HIGHWAY.to_string(),
+            cells: highway_cells(dh),
+            palette: PaletteSettings::Discrete(hw),
+            tps: 15.0,
+            front: false,
+        })),
+    });
+    let db = dims(96, 1, 96);
+    out.push(Sample {
+        file_name: "traffic_bml.caconf",
+        title: "Grid traffic (Biham-Middleton-Levine)",
+        description: "Red cars drive east and blue cars drive south, taking turns. Below a critical density they sort into free-flowing diagonal lanes; above it the whole city locks into a jam.",
+        config: top_view(config(Spec {
+            dims: db,
+            boundary: BoundaryMode::Toroidal,
+            script: BML.to_string(),
+            cells: bml_cells(db, 0.34),
+            palette: PaletteSettings::Discrete(vec![
+                (1, [0.9, 0.2, 0.2, 1.0]),
+                (2, [0.25, 0.45, 1.0, 1.0]),
+            ]),
+            tps: 20.0,
+            front: false,
+        })),
+    });
     let df = dims(64, 40, 64);
     out.push(Sample {
         file_name: "flood_terrain.caconf",
@@ -963,24 +1121,6 @@ mod tests {
     }
 
     #[test]
-    fn clouds_form_and_persist_without_filling_the_sky() {
-        let s = all()
-            .into_iter()
-            .find(|s| s.file_name == "cloud_formation.caconf")
-            .unwrap();
-        let c = &s.config;
-        let rule = compile_rule(&c.rule_script).unwrap();
-        let mut sim = Simulation::from_cells(c.dims, c.boundary, c.initial_cells.clone()).unwrap();
-        for _ in 0..80 {
-            step_simulation(&mut sim, &rule).unwrap();
-        }
-        let clouds = sim.current().iter().filter(|&&v| v & 4 != 0).count();
-        let total = c.dims.total_cells();
-        assert!(clouds > total / 200, "clouds died out: {clouds}");
-        assert!(clouds < total / 2, "sky is saturated: {clouds}");
-    }
-}
-    #[test]
     fn rain_soaks_into_ground_and_flows_downhill() {
         let s = all()
             .into_iter()
@@ -1010,3 +1150,82 @@ mod tests {
         );
     }
 
+    #[test]
+    fn clouds_form_and_persist_without_filling_the_sky() {
+        let s = all()
+            .into_iter()
+            .find(|s| s.file_name == "cloud_formation.caconf")
+            .unwrap();
+        let c = &s.config;
+        let rule = compile_rule(&c.rule_script).unwrap();
+        let mut sim = Simulation::from_cells(c.dims, c.boundary, c.initial_cells.clone()).unwrap();
+        for _ in 0..80 {
+            step_simulation(&mut sim, &rule).unwrap();
+        }
+        let clouds = sim.current().iter().filter(|&&v| v & 4 != 0).count();
+        let total = c.dims.total_cells();
+        assert!(clouds > total / 200, "clouds died out: {clouds}");
+        assert!(clouds < total / 2, "sky is saturated: {clouds}");
+    }
+
+    #[test]
+    fn highway_conserves_cars_and_jams_form() {
+        let s = all()
+            .into_iter()
+            .find(|s| s.file_name == "traffic_highway.caconf")
+            .unwrap();
+        let c = &s.config;
+        let rule = compile_rule(&c.rule_script).unwrap();
+        let mut sim = Simulation::from_cells(c.dims, c.boundary, c.initial_cells.clone()).unwrap();
+        let cars = |sim: &Simulation| {
+            sim.current()
+                .iter()
+                .filter(|&&v| (1..=12).contains(&v))
+                .count()
+        };
+        let n = cars(&sim);
+        for _ in 0..200 {
+            step_simulation(&mut sim, &rule).unwrap();
+            assert_eq!(cars(&sim), n, "cars must be neither created nor destroyed");
+        }
+        let stopped = sim.current().iter().filter(|&&v| v == 1).count();
+        assert!(stopped > 0, "dense lanes should have stopped cars");
+        // Cars switch lanes: the per-lane counts drift away from the seeded ones.
+        let d = c.dims;
+        let lane = |cells: &[u8], z: usize| {
+            (0..d.width)
+                .filter(|&x| (1..=6).contains(&cells[d.linear_index(x, 1, z)]))
+                .count()
+        };
+        let changed = (1..d.depth - 1).any(|z| lane(sim.current(), z) != lane(&c.initial_cells, z));
+        assert!(changed, "cars should change lanes");
+        for x in 0..d.width {
+            for z in [0, d.depth - 1] {
+                assert_eq!(
+                    sim.current()[d.linear_index(x, 1, z)],
+                    14,
+                    "guard rail intact"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bml_conserves_cars() {
+        let s = all()
+            .into_iter()
+            .find(|s| s.file_name == "traffic_bml.caconf")
+            .unwrap();
+        let c = &s.config;
+        let rule = compile_rule(&c.rule_script).unwrap();
+        let mut sim = Simulation::from_cells(c.dims, c.boundary, c.initial_cells.clone()).unwrap();
+        let count = |sim: &Simulation, a: u8, b: u8| {
+            sim.current().iter().filter(|&&v| v == a || v == b).count()
+        };
+        let (red, blue) = (count(&sim, 1, 1), count(&sim, 2, 2));
+        for _ in 0..100 {
+            step_simulation(&mut sim, &rule).unwrap();
+            assert_eq!((count(&sim, 1, 1), count(&sim, 2, 2)), (red, blue));
+        }
+    }
+}
