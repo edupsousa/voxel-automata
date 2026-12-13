@@ -7,7 +7,7 @@
 use ca_core::seed::{self, SeedKind};
 use ca_core::sim::Simulation;
 use ca_core::{BoundaryMode, GridDimensions};
-use ca_script::engine::{CompiledRule, step_simulation};
+use ca_script::engine::{CompiledRule, RuleState, step_simulation};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
@@ -123,6 +123,8 @@ impl Drop for SimWorker {
 struct Worker {
     sim: Simulation,
     rule: Option<Arc<CompiledRule>>,
+    /// Globals built by the rule's `init` and `tick`; rebuilt automatically on reset or a new rule.
+    rule_state: RuleState,
     initial: Arc<Vec<u8>>,
     playing: bool,
     tps: Option<f64>,
@@ -137,6 +139,7 @@ impl Worker {
         Self {
             sim,
             rule: None,
+            rule_state: RuleState::new(),
             initial,
             playing: false,
             tps: Some(30.0),
@@ -181,7 +184,7 @@ impl Worker {
             self.set_playing(false);
             return;
         };
-        match step_simulation(&mut self.sim, &rule) {
+        match step_simulation(&mut self.sim, &rule, &mut self.rule_state) {
             Ok(stats) => self.publish(stats.duration.as_secs_f64() * 1e3),
             Err(e) => {
                 self.error(e.to_string());
@@ -398,6 +401,34 @@ mod tests {
                 .filter(|f| f.generation == 0 && f.version > seeded.version)
         });
         assert_eq!(*r.cells, *seeded.cells);
+    }
+
+    #[test]
+    fn reset_restarts_the_rule_globals() {
+        let w = SimWorker::spawn(D, BoundaryMode::Toroidal).unwrap();
+        let counter = Arc::new(
+            compile_rule(
+                "fn init(g) { g.set(\"n\", 10); }\n\
+                 fn tick(g) { g.set(\"n\", g.get(\"n\") + 1); }\n\
+                 fn step(ctx) { ctx.global(\"n\") }",
+            )
+            .unwrap(),
+        );
+        w.send(Command::SetRule(counter));
+        w.send(Command::Seed {
+            kind: SeedKind::Point,
+            state: 1,
+        });
+        for _ in 0..3 {
+            w.send(Command::Step);
+        }
+        let third = wait_for(|| w.poll_frame().filter(|f| f.generation == 3));
+        assert!(third.cells.iter().all(|&c| c == 13));
+        w.send(Command::ResetToInitial);
+        let _ = wait_for(|| w.poll_frame().filter(|f| f.generation == 0));
+        w.send(Command::Step);
+        let again = wait_for(|| w.poll_frame().filter(|f| f.generation == 1));
+        assert!(again.cells.iter().all(|&c| c == 11), "init must run again");
     }
 
     #[test]

@@ -9,9 +9,10 @@ use ca_core::neighborhood::{
     cell_at, count_moore, count_moore_2d, count_moore_2d_nonzero, count_moore_nonzero,
     count_von_neumann,
 };
-use rhai::Engine;
-use std::sync::Arc;
+use rhai::{Dynamic, Engine, EvalAltResult, Position};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Per-cell handle passed to `fn step(ctx)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +25,62 @@ pub struct CellContext {
     pub rng_draws: u32,
 }
 
+/// Most named globals a script may define, and the longest name.
+pub const MAX_GLOBALS: usize = 32;
+pub const MAX_GLOBAL_NAME: usize = 64;
+
+/// A number stored in a global.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Num {
+    Int(i64),
+    Float(f64),
+}
+
+impl Num {
+    pub fn as_f64(self) -> f64 {
+        match self {
+            Num::Int(i) => i as f64,
+            Num::Float(f) => f,
+        }
+    }
+
+    /// The value as a script number (`int` or `float`).
+    pub fn to_dynamic(self) -> Dynamic {
+        match self {
+            Num::Int(i) => Dynamic::from(i),
+            Num::Float(f) => Dynamic::from(f),
+        }
+    }
+}
+
+/// Named numbers that change only between generations: `tick` writes them, cells read them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Globals {
+    values: BTreeMap<String, Num>,
+}
+
+impl Globals {
+    pub fn get(&self, name: &str) -> Option<Num> {
+        self.values.get(name).copied()
+    }
+
+    pub fn set(&mut self, name: &str, value: Num) -> Result<(), String> {
+        if name.len() > MAX_GLOBAL_NAME {
+            return Err(format!("global name longer than {MAX_GLOBAL_NAME} bytes"));
+        }
+        if !self.values.contains_key(name) && self.values.len() >= MAX_GLOBALS {
+            return Err(format!("more than {MAX_GLOBALS} globals"));
+        }
+        self.values.insert(name.to_string(), value);
+        Ok(())
+    }
+
+    /// All globals in name order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, Num)> {
+        self.values.iter().map(|(k, v)| (k.as_str(), *v))
+    }
+}
+
 /// Read-only view of generation `t`.
 #[derive(Debug, Clone)]
 pub struct GridView {
@@ -33,6 +90,7 @@ pub struct GridView {
     /// Mixed from the generation number, so every step draws a fresh, reproducible stream.
     rng_stream: u64,
     generation: u64,
+    globals: Arc<Globals>,
 }
 
 /// SplitMix64 finalizer.
@@ -67,7 +125,31 @@ impl GridView {
             cells,
             rng_stream: mix(generation ^ 0xA5A5_5A5A_1234_5678),
             generation,
+            globals: Arc::new(Globals::default()),
         }
+    }
+
+    /// The globals cells see through `ctx.global(name)`.
+    #[must_use]
+    pub fn with_globals(mut self, globals: Arc<Globals>) -> Self {
+        self.globals = globals;
+        self
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Cells in the whole grid holding `state`.
+    pub fn count_all(&self, state: i64) -> i64 {
+        to_state(state).map_or(0, |s| self.cells.iter().filter(|&&c| c == s).count() as i64)
+    }
+
+    /// Uniform in `[0, 1)` for `tick`, on a stream separate from every cell's.
+    pub fn tick_random(&self, draws: &mut u32) -> f64 {
+        let h = mix(self.rng_stream ^ 0x71C4_5EED_0000_0000 ^ u64::from(*draws).rotate_left(40));
+        *draws = draws.wrapping_add(1);
+        (h >> 11) as f64 / (1u64 << 53) as f64
     }
 
     /// Uniform in `[0, 1)`; a pure function of (generation, cell, draw index), so runs are
@@ -150,6 +232,7 @@ pub fn register_api(
     position_flag: Option<Arc<AtomicBool>>,
 ) {
     engine.register_type_with_name::<CellContext>("CellContext");
+    register_globals_api(engine, &view, position_flag.clone());
     engine.register_fn("state", |c: &mut CellContext| i64::from(c.current_state));
 
     macro_rules! coord {
@@ -277,5 +360,109 @@ pub fn register_api(
         i64::from(count_moore_2d_nonzero(
             &v.cells, v.dims, v.boundary, c.x, c.y, c.z,
         ))
+    });
+}
+
+/// The `g` argument of `init` and `tick`: the globals plus a few helpers. `tick` runs on a single
+/// thread, so the shared handle never contends.
+#[derive(Clone)]
+pub struct TickHandle {
+    inner: Arc<Mutex<TickInner>>,
+    view: Arc<GridView>,
+    generation: u64,
+}
+
+struct TickInner {
+    globals: Globals,
+    draws: u32,
+}
+
+impl TickHandle {
+    pub fn new(globals: Globals, view: Arc<GridView>, generation: u64) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(TickInner { globals, draws: 0 })),
+            view,
+            generation,
+        }
+    }
+
+    /// The globals as the script left them.
+    pub fn globals(&self) -> Globals {
+        self.lock().globals.clone()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, TickInner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn runtime_error(msg: impl Into<String>) -> Box<EvalAltResult> {
+    EvalAltResult::ErrorRuntime(Dynamic::from(msg.into()), Position::NONE).into()
+}
+
+/// Registers `ctx.global(name)` and the `g` handle used by `init` and `tick`.
+pub fn register_globals_api(
+    engine: &mut Engine,
+    view: &Arc<GridView>,
+    position_flag: Option<Arc<AtomicBool>>,
+) {
+    let (v, flag) = (Arc::clone(view), position_flag);
+    engine.register_fn(
+        "global",
+        move |_: &mut CellContext, name: &str| -> Result<Dynamic, Box<EvalAltResult>> {
+            // An empty cell may now depend on a global, so the empty-region skip must go.
+            if let Some(f) = &flag {
+                f.store(true, Ordering::Relaxed);
+            }
+            v.globals
+                .get(name)
+                .map(Num::to_dynamic)
+                .ok_or_else(|| runtime_error(format!("unknown global \"{name}\"")))
+        },
+    );
+
+    engine.register_type_with_name::<TickHandle>("Globals");
+    engine.register_fn(
+        "get",
+        |g: &mut TickHandle, name: &str| -> Result<Dynamic, Box<EvalAltResult>> {
+            g.lock()
+                .globals
+                .get(name)
+                .map(Num::to_dynamic)
+                .ok_or_else(|| runtime_error(format!("unknown global \"{name}\"")))
+        },
+    );
+    engine.register_fn(
+        "set",
+        |g: &mut TickHandle, name: &str, value: Dynamic| -> Result<(), Box<EvalAltResult>> {
+            let num = if let Ok(i) = value.as_int() {
+                Num::Int(i)
+            } else if let Ok(f) = value.as_float() {
+                Num::Float(f)
+            } else {
+                return Err(runtime_error("a global must be a number"));
+            };
+            g.lock().globals.set(name, num).map_err(runtime_error)
+        },
+    );
+    engine.register_fn("generation", |g: &mut TickHandle| g.generation as i64);
+    engine.register_fn("random", |g: &mut TickHandle| {
+        let mut inner = g.lock();
+        g.view.tick_random(&mut inner.draws)
+    });
+    engine.register_fn("chance", |g: &mut TickHandle, p: f64| {
+        let mut inner = g.lock();
+        g.view.tick_random(&mut inner.draws) < p
+    });
+    engine.register_fn("random_int", |g: &mut TickHandle, n: i64| {
+        let mut inner = g.lock();
+        if n <= 0 {
+            0
+        } else {
+            ((g.view.tick_random(&mut inner.draws) * n as f64) as i64).min(n - 1)
+        }
+    });
+    engine.register_fn("count", |g: &mut TickHandle, state: i64| {
+        g.view.count_all(state)
     });
 }

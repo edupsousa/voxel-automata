@@ -85,7 +85,7 @@ fn step(ctx) {
 
 | You want | Use |
 |---|---|
-| this cell's state, position, or the step number | `state()`, `x()`, `y()`, `z()`, `generation()` |
+| this cell's state, position, the step number, or a global | `state()`, `x()`, `y()`, `z()`, `generation()`, `global(name)` |
 | one neighbor, or the distance to the next occupied cell | `neighbor(dx, dy, dz)`, `distance_to(dx, dy, dz, max)` |
 | neighbors with state `s`, or any non-zero | `count_moore(s)`, `count_moore_nonzero()` (26 in 3D) |
 | the six face neighbors | `count_von_neumann(s)` |

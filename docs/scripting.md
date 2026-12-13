@@ -67,6 +67,7 @@ All methods are called on `ctx`.
 | `ctx.state()` | int | The cell's current state. |
 | `ctx.x()` `ctx.y()` `ctx.z()` | int | The cell's coordinates, from 0. **Y is up.** Using these turns off the [empty-region skip](#performance-notes). |
 | `ctx.generation()` | int | The step number, from 0. Handy for rules that alternate phases (`ctx.generation() % 2`). Turns off the [empty-region skip](#performance-notes). |
+| `ctx.global(name)` | int or float | The value of a [global](#globals-init-and-tick) set by `init` or `tick`. An unknown name is an error. Turns off the [empty-region skip](#performance-notes). |
 | `ctx.neighbor(dx, dy, dz)` | int | State of the cell at offset `(dx, dy, dz)`. Offsets may be any size; out-of-range cells follow the [boundary mode](#boundaries). Reading further than 1 cell away turns off the [empty-region skip](#performance-notes). |
 | `ctx.distance_to(dx, dy, dz, max)` | int | Walks from the cell in direction `(dx, dy, dz)` and returns the number of steps (`1..=max`) to the first non-zero cell, or `max + 1` if there is none. Free cells ahead = result - 1. |
 | `ctx.distance_to(ox, oy, oz, dx, dy, dz, max)` | int | The same walk, started at offset `(ox, oy, oz)`, for example along a neighboring lane. |
@@ -233,6 +234,63 @@ fn step(ctx) {
 - Arrays work as lookup tables (`const COST = [1, 2, 4];`), but reading one copies it, so keep
   them small.
 
+### Globals: init and tick
+
+Cells cannot write to shared data while they run, because they run in parallel. Values that
+change **between generations**, such as a wind direction or a storm's strength, are called
+globals. A script sets them in two optional functions and every cell reads them.
+
+```rhai
+// Rain whose strength rises and falls in storms, with a wind that shifts now and then.
+// 0 air, 1 cloud, 2 raindrop.
+const STORM_PERIOD = 200;
+
+fn init(g) {
+    g.set("rain", 0.001);
+    g.set("wind", 0);
+}
+
+fn tick(g) {
+    let phase = (g.generation() % STORM_PERIOD).to_float() / STORM_PERIOD.to_float();
+    g.set("rain", 0.002 + 0.03 * sin(phase * 3.14159).abs());
+    if g.generation() % 120 == 0 { g.set("wind", g.random_int(3) - 1); }   // -1, 0 or +1
+}
+
+fn step(ctx) {
+    let wind = ctx.global("wind");
+    let s = ctx.state();
+    if s == 0 {
+        if ctx.neighbor(-wind, 1, 0) == 2 { return 2; }                    // a drop drifts in
+        if ctx.neighbor(0, 1, 0) == 1 && ctx.chance(ctx.global("rain")) { return 2; }
+        return 0;
+    }
+    if s == 2 && ctx.neighbor(0, -1, 0) == 0 { 0 } else { s }
+}
+```
+
+| Function | When it runs |
+|---|---|
+| `fn init(g)` | Once when the rule starts, and again after Reset, Seed, Clear, loading a configuration or applying a new rule. |
+| `fn tick(g)` | Once per generation, **before** the cells step, on a single thread. |
+
+`g` has these methods:
+
+| Method | Returns | Description |
+|---|---|---|
+| `g.set(name, value)` | | Stores an int or a float under `name`. |
+| `g.get(name)` | int or float | Reads a global; an unknown name is an error. |
+| `g.generation()` | int | The generation about to be computed, from 0. |
+| `g.count(state)` | int | How many cells in the whole grid hold `state`. Use it for feedback, such as "stop raining once enough water has collected". |
+| `g.random()` `g.chance(p)` `g.random_int(n)` | | The same as the [cell versions](#randomness), reproducible from the generation number. |
+
+- The cells see the values `tick` left, all at once. `ctx.global(name)` cannot set anything.
+- Globals are numbers only, at most 32 of them, with names up to 64 bytes long.
+- `init` and `tick` have the same 5000-operation budget as a cell, and can use constants and
+  helper functions. They cannot use `ctx`.
+- An error in `init` or `tick` stops the simulation, like an error in `step`, and the message
+  starts with `init failed:` or `tick failed:`.
+- Reading `ctx.global()` turns off the [empty-region skip](#performance-notes).
+
 ### Bit flags
 
 A state can hold several yes/no flags, one per bit. Test with `&`, set by adding the bit value.
@@ -273,6 +331,7 @@ Scripts run in a sandbox so a mistake cannot freeze the app.
 | Nested function calls | 8 | the step fails |
 | String length | 128 | error |
 | Array length | 64 | error |
+| Globals | 32 values, names up to 64 bytes | `init` or `tick` fails |
 | Expression nesting | 32 inside a function | compile error "exceeds maximum complexity" |
 
 A runtime failure stops the simulation and names the cell, for example
@@ -286,7 +345,7 @@ arithmetic expression into several statements or small helper functions.
 - **Empty-region skip.** If the rule returns `0` for a cell with state `0` and no live
   neighbors, the engine skips empty regions entirely, which makes sparse patterns much faster.
   This is detected automatically when the script is compiled. It is switched off when the rule
-  reads `x()`, `y()` or `z()`, `generation()`, looks more than 1 cell away (`neighbor` with a
+  reads `x()`, `y()` or `z()`, `generation()` or `global()`, looks more than 1 cell away (`neighbor` with a
   larger offset, or `distance_to` with `max` above 1), or uses any [random function](#randomness), because then an empty
   cell's result is no longer predictable.
 - Prefer the counters (`count_*`) over many `neighbor` calls: they are native and take a fast
@@ -456,6 +515,7 @@ More complete models live in `samples/` (the highway adds lane changes to the ri
 | Message | Cause and fix |
 |---|---|
 | `script must define fn step(ctx)` | The function is missing, misspelled, or takes a different number of parameters. |
+| `unknown global "NAME"` | `ctx.global` or `g.get` asked for a name that `init` or `tick` never set. |
 | `Variable not found: NAME` | A function cannot see a top-level `let`. Declare it as a top-level `const`, or make it a `let` inside the function. |
 | `Function not found: ...` | A misspelled method, or a wrong argument type, such as passing a float to `count_moore`. |
 | `Expression exceeds maximum complexity` | Break the expression into statements or helper functions. |

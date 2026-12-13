@@ -1,17 +1,22 @@
 //! Sandboxed Rhai engine, rule compilation, and the parallel step driver.
 
-use crate::api::{CellContext, GridView, register_api};
+use crate::api::{CellContext, Globals, GridView, TickHandle, register_api};
 use ca_core::grid::{BoundaryMode, GridDimensions};
 use ca_core::sim::{Simulation, StepStats};
 use rhai::module_resolvers::DummyModuleResolver;
 use rhai::packages::{Package, StandardPackage};
-use rhai::{AST, CallFnOptions, Engine, EvalAltResult, Module, Position, Scope, Shared};
-use std::sync::atomic::{AtomicBool, Ordering};
+use rhai::{AST, CallFnOptions, Dynamic, Engine, EvalAltResult, Module, Position, Scope, Shared};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
 pub const MAX_OPERATIONS: u64 = 5_000;
 pub const MAX_CALL_LEVELS: usize = 8;
 const ENTRY_POINT: &str = "step";
+const INIT_HOOK: &str = "init";
+const TICK_HOOK: &str = "tick";
+
+/// Gives every compiled rule its own identity, so a [`RuleState`] can tell rules apart.
+static NEXT_RULE_ID: AtomicU64 = AtomicU64::new(1);
 
 static STD_PACKAGE: LazyLock<StandardPackage> = LazyLock::new(StandardPackage::new);
 
@@ -57,12 +62,33 @@ fn strip_position(msg: &str) -> String {
     }
 }
 
-/// A failure while evaluating the rule on a specific cell.
+/// Where a script failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorSite {
+    /// `step` on the cell at these coordinates.
+    Cell(usize, usize, usize),
+    Init,
+    Tick,
+}
+
+/// A failure while running the rule.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("rule failed at cell ({}, {}, {}): {diagnostic}", .cell.0, .cell.1, .cell.2)]
+#[error("{}", self.render())]
 pub struct ScriptExecutionError {
-    pub cell: (usize, usize, usize),
+    pub site: ErrorSite,
     pub diagnostic: ScriptDiagnostic,
+}
+
+impl ScriptExecutionError {
+    fn render(&self) -> String {
+        match self.site {
+            ErrorSite::Cell(x, y, z) => {
+                format!("rule failed at cell ({x}, {y}, {z}): {}", self.diagnostic)
+            }
+            ErrorSite::Init => format!("init failed: {}", self.diagnostic),
+            ErrorSite::Tick => format!("tick failed: {}", self.diagnostic),
+        }
+    }
 }
 
 /// Base sandboxed engine: operation, call-depth and size budgets; no modules, I/O,
@@ -106,6 +132,9 @@ pub struct CompiledRule {
     quiescent: bool,
     /// The script's top-level `const`s, evaluated once at compile time.
     consts: Shared<Module>,
+    id: u64,
+    has_init: bool,
+    has_tick: bool,
 }
 
 impl CompiledRule {
@@ -158,21 +187,34 @@ pub fn compile_rule(source: &str) -> Result<CompiledRule, ScriptDiagnostic> {
         });
     }
     let (consts, lets) = evaluate_constants(&engine, &ast)?;
-    let quiescent = probe_quiescence(&ast, &consts).map_err(|mut d| {
-        // A top-level `let` is scratch space, so a function cannot see it. Say what to do.
-        if let Some(name) = d.message.strip_prefix("Variable not found: ")
-            && lets.iter().any(|l| l == name)
-        {
-            d.message = format!("{} (declare it with `const` at the top level)", d.message);
-        }
-        d
-    })?;
-    Ok(CompiledRule {
+    let has_hook = |name: &str| {
+        ast.iter_functions()
+            .any(|f| f.name == name && f.params.len() == 1)
+    };
+    let mut rule = CompiledRule {
         source: source.to_string(),
+        has_init: has_hook(INIT_HOOK),
+        has_tick: has_hook(TICK_HOOK),
         ast,
-        quiescent,
+        quiescent: false,
         consts,
-    })
+        id: NEXT_RULE_ID.fetch_add(1, Ordering::Relaxed),
+    };
+    // Dry-run the hooks on an empty grid: errors here mean the rule is invalid, and the
+    // resulting globals are what the quiescence probe sees.
+    let view = empty_view();
+    let globals = run_hooks(&rule, &view, true, &Globals::default()).map_err(|e| e.diagnostic)?;
+    rule.quiescent =
+        probe_quiescence(&rule.ast, &rule.consts, Arc::new(globals)).map_err(|mut d| {
+            // A top-level `let` is scratch space, so a function cannot see it. Say what to do.
+            if let Some(name) = d.message.strip_prefix("Variable not found: ")
+                && lets.iter().any(|l| l == name)
+            {
+                d.message = format!("{} (declare it with `const` at the top level)", d.message);
+            }
+            d
+        })?;
+    Ok(rule)
 }
 
 /// Runs the script's top-level statements once, with the usual operation budget but no cell
@@ -201,9 +243,14 @@ fn evaluate_constants(
 /// Evaluates the rule on an empty context (state 0, all neighbors dead).
 /// `Ok(true)` only if the result is 0 and the rule never consulted its position,
 /// which makes skipping dead regions safe. Errors here mean the rule is invalid.
-fn probe_quiescence(ast: &AST, consts: &Shared<Module>) -> Result<bool, ScriptDiagnostic> {
+fn probe_quiescence(
+    ast: &AST,
+    consts: &Shared<Module>,
+    globals: Arc<Globals>,
+) -> Result<bool, ScriptDiagnostic> {
     let flag = Arc::new(AtomicBool::new(false));
-    let engine = build_engine(empty_view(), Some(Arc::clone(&flag)), consts);
+    let view = Arc::new(Arc::unwrap_or_clone(empty_view()).with_globals(globals));
+    let engine = build_engine(view, Some(Arc::clone(&flag)), consts);
     let ctx = CellContext {
         x: 1,
         y: 1,
@@ -215,18 +262,98 @@ fn probe_quiescence(ast: &AST, consts: &Shared<Module>) -> Result<bool, ScriptDi
     Ok(result == 0 && !flag.load(Ordering::Relaxed))
 }
 
+/// The globals a rule has built up while running, tied to the rule and generation they belong to.
+///
+/// The state rebuilds itself (running `init`) whenever the rule changes or the generation is not
+/// the one it expects, so Reset, Seed, Clear and Load need no special handling.
+#[derive(Debug, Clone, Default)]
+pub struct RuleState {
+    rule_id: u64,
+    next_generation: u64,
+    globals: Arc<Globals>,
+}
+
+impl RuleState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The current globals, for display.
+    pub fn globals(&self) -> &Globals {
+        &self.globals
+    }
+
+    fn is_fresh_for(&self, rule: &CompiledRule, generation: u64) -> bool {
+        self.rule_id == rule.id && self.next_generation == generation
+    }
+}
+
+/// Runs `init` (when `run_init`) and then `tick`, starting from `globals`.
+fn run_hooks(
+    rule: &CompiledRule,
+    view: &Arc<GridView>,
+    run_init: bool,
+    globals: &Globals,
+) -> Result<Globals, ScriptExecutionError> {
+    if !(rule.has_init && run_init) && !rule.has_tick {
+        return Ok(globals.clone());
+    }
+    let engine = build_engine(Arc::clone(view), None, &rule.consts);
+    let handle = TickHandle::new(globals.clone(), Arc::clone(view), view.generation());
+    let hooks = [
+        (rule.has_init && run_init, INIT_HOOK, ErrorSite::Init),
+        (rule.has_tick, TICK_HOOK, ErrorSite::Tick),
+    ];
+    for (wanted, name, site) in hooks {
+        if !wanted {
+            continue;
+        }
+        let opts = CallFnOptions::new().eval_ast(false);
+        engine
+            .call_fn_with_options::<Dynamic>(
+                opts,
+                &mut Scope::new(),
+                &rule.ast,
+                name,
+                (handle.clone(),),
+            )
+            .map(drop)
+            .map_err(|e| ScriptExecutionError {
+                site,
+                diagnostic: ScriptDiagnostic::from(&*e),
+            })?;
+    }
+    Ok(handle.globals())
+}
+
 /// Advances `sim` one generation by running `rule` on every cell in parallel.
-/// On error the simulation is left unchanged.
+/// First `init` (if the state is new) and `tick` run once on a single thread; the cells then
+/// read the resulting globals. On error the simulation and `state` are left unchanged.
 pub fn step_simulation(
     sim: &mut Simulation,
     rule: &CompiledRule,
+    state: &mut RuleState,
 ) -> Result<StepStats, ScriptExecutionError> {
-    let view = Arc::new(GridView::new(
+    let generation = sim.generation();
+    let fresh = state.is_fresh_for(rule, generation);
+    let start = if fresh {
+        (*state.globals).clone()
+    } else {
+        Globals::default()
+    };
+    let hook_view = Arc::new(GridView::new(
         sim.dims(),
         sim.boundary(),
         sim.shared_current(),
-        sim.generation(),
+        generation,
     ));
+    let globals = Arc::new(run_hooks(rule, &hook_view, !fresh, &start)?);
+    drop(hook_view);
+
+    let view = Arc::new(
+        GridView::new(sim.dims(), sim.boundary(), sim.shared_current(), generation)
+            .with_globals(Arc::clone(&globals)),
+    );
     let engine = build_engine(view, None, &rule.consts);
     let ast = &rule.ast;
     let result = sim.step_parallel(rule.quiescent, |x, y, z, state| {
@@ -240,12 +367,19 @@ pub fn step_simulation(
         call_step(&engine, ast, ctx)
             .map(|v| v.clamp(0, i64::from(u8::MAX)) as u8)
             .map_err(|e| ScriptExecutionError {
-                cell: (x, y, z),
+                site: ErrorSite::Cell(x, y, z),
                 diagnostic: ScriptDiagnostic::from(&*e),
             })
     });
     // Release the engine's handle on the read buffer so it can be recycled.
     drop(engine);
+    if result.is_ok() {
+        *state = RuleState {
+            rule_id: rule.id,
+            next_generation: sim.generation(),
+            globals,
+        };
+    }
     result
 }
 

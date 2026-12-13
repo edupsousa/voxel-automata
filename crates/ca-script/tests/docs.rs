@@ -4,7 +4,7 @@
 
 use ca_core::sim::Simulation;
 use ca_core::{BoundaryMode, GridDimensions};
-use ca_script::engine::{compile_rule, step_simulation};
+use ca_script::engine::{RuleState, compile_rule, step_simulation};
 
 fn rhai_blocks(md: &str) -> Vec<(usize, String)> {
     let mut blocks = Vec::new();
@@ -45,7 +45,7 @@ fn every_documented_example_compiles_and_runs() {
             .map(|i| u8::from(i % 3 == 0))
             .collect();
         sim.replace_cells(cells).unwrap();
-        step_simulation(&mut sim, &rule)
+        step_simulation(&mut sim, &rule, &mut RuleState::new())
             .unwrap_or_else(|e| panic!("example at line {line} failed: {e}\n{src}"));
     }
 }
@@ -64,7 +64,7 @@ fn documented_error_messages_are_accurate() {
             Err(e) => return e.message,
         };
         let mut sim = Simulation::new(dims, BoundaryMode::Toroidal).unwrap();
-        step_simulation(&mut sim, &rule)
+        step_simulation(&mut sim, &rule, &mut RuleState::new())
             .err()
             .map(|e| e.diagnostic.message)
             .unwrap_or_default()

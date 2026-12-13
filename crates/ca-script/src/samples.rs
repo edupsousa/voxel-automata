@@ -1077,7 +1077,7 @@ pub fn all() -> Vec<Sample> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::engine::{compile_rule, step_simulation};
+    use crate::engine::{RuleState, compile_rule, step_simulation};
     use ca_core::sim::Simulation;
 
     #[test]
@@ -1097,9 +1097,11 @@ mod tests {
                 s.config.initial_cells.clone(),
             )
             .unwrap();
+            let mut state = RuleState::new();
             assert!(sim.count_active() > 0, "{} starts empty", s.file_name);
             for _ in 0..3 {
-                step_simulation(&mut sim, &rule).unwrap_or_else(|e| panic!("{}: {e}", s.file_name));
+                step_simulation(&mut sim, &rule, &mut state)
+                    .unwrap_or_else(|e| panic!("{}: {e}", s.file_name));
             }
             assert!(sim.count_active() > 0, "{} died immediately", s.file_name);
         }
@@ -1114,10 +1116,11 @@ mod tests {
         let c = &s.config;
         let rule = compile_rule(&c.rule_script).unwrap();
         let mut sim = Simulation::from_cells(c.dims, c.boundary, c.initial_cells.clone()).unwrap();
+        let mut state = RuleState::new();
         let count = |sim: &Simulation, st: u8| sim.current().iter().filter(|&&v| v == st).count();
         let before = count(&sim, 2);
         for _ in 0..40 {
-            step_simulation(&mut sim, &rule).unwrap();
+            step_simulation(&mut sim, &rule, &mut state).unwrap();
         }
         assert!(count(&sim, 2) > before, "infection should spread");
         assert!(count(&sim, 3) > 0, "recovered cells should appear");
@@ -1132,11 +1135,12 @@ mod tests {
         let c = &s.config;
         let rule = compile_rule(&c.rule_script).unwrap();
         let mut sim = Simulation::from_cells(c.dims, c.boundary, c.initial_cells.clone()).unwrap();
+        let mut state = RuleState::new();
         let count =
             |sim: &Simulation, f: fn(u8) -> bool| sim.current().iter().filter(|&&v| f(v)).count();
         let mut max_water = 0;
         for _ in 0..400 {
-            step_simulation(&mut sim, &rule).unwrap();
+            step_simulation(&mut sim, &rule, &mut state).unwrap();
             max_water = max_water.max(count(&sim, |v| v >= 7));
         }
         assert!(max_water > 0, "water should collect");
@@ -1162,8 +1166,9 @@ mod tests {
         let c = &s.config;
         let rule = compile_rule(&c.rule_script).unwrap();
         let mut sim = Simulation::from_cells(c.dims, c.boundary, c.initial_cells.clone()).unwrap();
+        let mut state = RuleState::new();
         for _ in 0..80 {
-            step_simulation(&mut sim, &rule).unwrap();
+            step_simulation(&mut sim, &rule, &mut state).unwrap();
         }
         let clouds = sim.current().iter().filter(|&&v| v & 4 != 0).count();
         let total = c.dims.total_cells();
@@ -1180,6 +1185,7 @@ mod tests {
         let c = &s.config;
         let rule = compile_rule(&c.rule_script).unwrap();
         let mut sim = Simulation::from_cells(c.dims, c.boundary, c.initial_cells.clone()).unwrap();
+        let mut state = RuleState::new();
         let cars = |sim: &Simulation| {
             sim.current()
                 .iter()
@@ -1188,7 +1194,7 @@ mod tests {
         };
         let n = cars(&sim);
         for _ in 0..200 {
-            step_simulation(&mut sim, &rule).unwrap();
+            step_simulation(&mut sim, &rule, &mut state).unwrap();
             assert_eq!(cars(&sim), n, "cars must be neither created nor destroyed");
         }
         let stopped = sim.current().iter().filter(|&&v| v == 1).count();
@@ -1222,12 +1228,13 @@ mod tests {
         let c = &s.config;
         let rule = compile_rule(&c.rule_script).unwrap();
         let mut sim = Simulation::from_cells(c.dims, c.boundary, c.initial_cells.clone()).unwrap();
+        let mut state = RuleState::new();
         let count = |sim: &Simulation, a: u8, b: u8| {
             sim.current().iter().filter(|&&v| v == a || v == b).count()
         };
         let (red, blue) = (count(&sim, 1, 1), count(&sim, 2, 2));
         for _ in 0..100 {
-            step_simulation(&mut sim, &rule).unwrap();
+            step_simulation(&mut sim, &rule, &mut state).unwrap();
             assert_eq!((count(&sim, 1, 1), count(&sim, 2, 2)), (red, blue));
         }
     }

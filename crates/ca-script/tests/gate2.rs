@@ -5,7 +5,7 @@
 use ca_core::neighborhood::count_moore_nonzero;
 use ca_core::sim::Simulation;
 use ca_core::{BoundaryMode, GridDimensions};
-use ca_script::engine::{RuleSlot, compile_rule, step_simulation};
+use ca_script::engine::{RuleSlot, RuleState, compile_rule, step_simulation};
 use ca_script::presets;
 
 fn dims(w: usize, h: usize, d: usize) -> GridDimensions {
@@ -40,7 +40,7 @@ fn glider_returns_to_origin_after_128_generations() {
     assert!(rule.is_quiescent());
 
     for gen_no in 1..=128u64 {
-        let stats = step_simulation(&mut sim, &rule).unwrap();
+        let stats = step_simulation(&mut sim, &rule, &mut RuleState::new()).unwrap();
         assert_eq!(
             stats.active_cells, 5,
             "glider must keep 5 cells (gen {gen_no})"
@@ -89,7 +89,7 @@ fn life3d_preset_matches_native_reference() {
         let mut expected = cells;
         for _ in 0..6 {
             expected = reference_5766(&expected, d, mode);
-            step_simulation(&mut sim, &rule).unwrap();
+            step_simulation(&mut sim, &rule, &mut RuleState::new()).unwrap();
             assert_eq!(sim.current(), expected.as_slice());
         }
     }
@@ -113,7 +113,7 @@ fn spec_gate_script_runs() {
     let mut sim =
         Simulation::from_cells(d, BoundaryMode::Toroidal, random_cells(1000, 7, 35)).unwrap();
     let rule = compile_rule(src).unwrap();
-    step_simulation(&mut sim, &rule).unwrap();
+    step_simulation(&mut sim, &rule, &mut RuleState::new()).unwrap();
     assert_eq!(sim.generation(), 1);
 }
 
@@ -137,7 +137,7 @@ fn results_are_independent_of_thread_count() {
         pool.install(|| {
             let mut sim = Simulation::from_cells(d, BoundaryMode::Toroidal, cells.clone()).unwrap();
             for _ in 0..8 {
-                step_simulation(&mut sim, &rule).unwrap();
+                step_simulation(&mut sim, &rule, &mut RuleState::new()).unwrap();
             }
             sim.current().to_vec()
         })
@@ -172,8 +172,8 @@ fn quiescence_skip_does_not_change_results() {
     let mut s1 = Simulation::from_cells(d, BoundaryMode::Toroidal, cells.clone()).unwrap();
     let mut s2 = Simulation::from_cells(d, BoundaryMode::Toroidal, cells).unwrap();
     for _ in 0..5 {
-        step_simulation(&mut s1, &a).unwrap();
-        step_simulation(&mut s2, &b).unwrap();
+        step_simulation(&mut s1, &a, &mut RuleState::new()).unwrap();
+        step_simulation(&mut s2, &b, &mut RuleState::new()).unwrap();
         assert_eq!(s1.current(), s2.current());
     }
 }
@@ -184,7 +184,7 @@ fn rule_that_births_from_nothing_is_not_quiescent() {
     assert!(!r.is_quiescent());
     let d = dims(3, 3, 3);
     let mut sim = Simulation::new(d, BoundaryMode::Toroidal).unwrap();
-    let stats = step_simulation(&mut sim, &r).unwrap();
+    let stats = step_simulation(&mut sim, &r, &mut RuleState::new()).unwrap();
     assert_eq!(stats.active_cells, 27);
 }
 
@@ -192,9 +192,9 @@ fn rule_that_births_from_nothing_is_not_quiescent() {
 fn results_clamp_to_u8() {
     let r = compile_rule("fn step(ctx) { if ctx.state() == 0 { 1000 } else { -5 } }").unwrap();
     let mut sim = Simulation::new(dims(2, 2, 1), BoundaryMode::Toroidal).unwrap();
-    step_simulation(&mut sim, &r).unwrap();
+    step_simulation(&mut sim, &r, &mut RuleState::new()).unwrap();
     assert!(sim.current().iter().all(|&c| c == 255));
-    step_simulation(&mut sim, &r).unwrap();
+    step_simulation(&mut sim, &r, &mut RuleState::new()).unwrap();
     assert!(sim.current().iter().all(|&c| c == 0));
 }
 
@@ -204,7 +204,7 @@ fn bounded_border_state_is_visible_to_scripts() {
     let mut sim =
         Simulation::new(dims(3, 1, 1), BoundaryMode::Bounded { border_state: 9 }).unwrap();
     sim.set(0, 0, 0, 4);
-    step_simulation(&mut sim, &r).unwrap();
+    step_simulation(&mut sim, &r, &mut RuleState::new()).unwrap();
     assert_eq!(sim.current(), &[9, 4, 0]);
 }
 
@@ -214,7 +214,7 @@ fn huge_neighbor_offsets_do_not_panic() {
         compile_rule("fn step(ctx) { ctx.neighbor(9223372036854775807, -9223372036854775808, 0) }")
             .unwrap();
     let mut sim = Simulation::new(dims(4, 4, 4), BoundaryMode::Toroidal).unwrap();
-    step_simulation(&mut sim, &r).unwrap();
+    step_simulation(&mut sim, &r, &mut RuleState::new()).unwrap();
 }
 
 // ---- Safety ----
@@ -233,7 +233,7 @@ fn infinite_loop_on_live_cells_aborts_within_budget() {
     sim.set(4, 4, 4, 1);
     sim.set(1, 1, 1, 1);
     let before = sim.current().to_vec();
-    let err = step_simulation(&mut sim, &r).unwrap_err();
+    let err = step_simulation(&mut sim, &r, &mut RuleState::new()).unwrap_err();
     assert!(
         err.diagnostic.message.to_lowercase().contains("operations"),
         "{err}"
@@ -242,7 +242,7 @@ fn infinite_loop_on_live_cells_aborts_within_budget() {
     assert_eq!(sim.current(), before.as_slice());
     assert_eq!(sim.generation(), 0);
     let ok = compile_rule(presets::LIFE_3D_5766.source).unwrap();
-    step_simulation(&mut sim, &ok).unwrap();
+    step_simulation(&mut sim, &ok, &mut RuleState::new()).unwrap();
 }
 
 #[test]
@@ -298,7 +298,7 @@ fn failed_apply_keeps_previous_rule_running() {
     for x in 1..4 {
         sim.set(x, 2, 0, 1);
     }
-    step_simulation(&mut sim, &after).unwrap(); // blinker flips
+    step_simulation(&mut sim, &after, &mut RuleState::new()).unwrap(); // blinker flips
     assert_eq!(sim.get(2, 1, 0), Some(1));
     assert_eq!(sim.get(1, 2, 0), Some(0));
 }
@@ -314,9 +314,9 @@ fn random_is_reproducible_bounded_and_varied() {
     let run = || {
         let rule = compile_rule("fn step(ctx) { if ctx.chance(0.25) { 1 } else { 0 } }").unwrap();
         let mut sim = Simulation::new(dims, BoundaryMode::Toroidal).unwrap();
-        step_simulation(&mut sim, &rule).unwrap();
+        step_simulation(&mut sim, &rule, &mut RuleState::new()).unwrap();
         let first = sim.current().to_vec();
-        step_simulation(&mut sim, &rule).unwrap();
+        step_simulation(&mut sim, &rule, &mut RuleState::new()).unwrap();
         (first, sim.current().to_vec())
     };
     let (a1, a2) = run();
@@ -344,7 +344,7 @@ fn random_helpers_respect_their_ranges() {
         depth: 1,
     };
     let mut sim = Simulation::new(dims, ca_core::BoundaryMode::Toroidal).unwrap();
-    step_simulation(&mut sim, &rule).unwrap();
+    step_simulation(&mut sim, &rule, &mut RuleState::new()).unwrap();
     assert!(sim.current().iter().all(|&c| c == 1));
 }
 
@@ -357,7 +357,7 @@ fn random_rules_are_not_skipped_as_quiescent() {
 fn run_once(script: &str, d: GridDimensions, mode: BoundaryMode<u8>, cells: Vec<u8>) -> Vec<u8> {
     let rule = compile_rule(script).unwrap();
     let mut sim = Simulation::from_cells(d, mode, cells).unwrap();
-    step_simulation(&mut sim, &rule).unwrap();
+    step_simulation(&mut sim, &rule, &mut RuleState::new()).unwrap();
     sim.current().to_vec()
 }
 
@@ -418,7 +418,7 @@ fn random_at_agrees_between_cells_and_generation_counts() {
     let rule = compile_rule("fn step(ctx) { ctx.generation() % 7 }").unwrap();
     let mut sim = Simulation::from_cells(d, BoundaryMode::Toroidal, vec![0; 16]).unwrap();
     for g in 0..3u8 {
-        step_simulation(&mut sim, &rule).unwrap();
+        step_simulation(&mut sim, &rule, &mut RuleState::new()).unwrap();
         assert_eq!(sim.current()[0], g, "state written at generation {g}");
     }
 }
@@ -428,7 +428,7 @@ fn random_at_agrees_between_cells_and_generation_counts() {
 fn run_1d(script: &str) -> Result<Vec<u8>, String> {
     let rule = compile_rule(script).map_err(|e| e.to_string())?;
     let mut sim = Simulation::new(dims(4, 1, 1), BoundaryMode::Toroidal).unwrap();
-    step_simulation(&mut sim, &rule).map_err(|e| e.to_string())?;
+    step_simulation(&mut sim, &rule, &mut RuleState::new()).map_err(|e| e.to_string())?;
     Ok(sim.current().to_vec())
 }
 
@@ -476,4 +476,122 @@ fn constants_do_not_break_the_empty_region_skip() {
         "const N = 1;\nfn step(ctx) { if ctx.count_moore_nonzero() > N { 1 } else { 0 } }",
     );
     assert!(r.unwrap().is_quiescent());
+}
+
+// ---- init / tick / globals ----
+
+const COUNTER: &str = "fn init(g) { g.set(\"n\", 10); }\n\
+                       fn tick(g) { g.set(\"n\", g.get(\"n\") + 1); }\n\
+                       fn step(ctx) { ctx.global(\"n\") }";
+
+fn cell0(sim: &Simulation) -> u8 {
+    sim.current()[0]
+}
+
+#[test]
+fn tick_state_persists_between_generations() {
+    let rule = compile_rule(COUNTER).unwrap();
+    let mut sim = Simulation::new(dims(4, 1, 1), BoundaryMode::Toroidal).unwrap();
+    let mut state = RuleState::new();
+    for expected in [11u8, 12, 13] {
+        step_simulation(&mut sim, &rule, &mut state).unwrap();
+        assert_eq!(cell0(&sim), expected);
+    }
+    let shown: Vec<_> = state
+        .globals()
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.as_f64()))
+        .collect();
+    assert_eq!(shown, vec![("n".to_string(), 13.0)]);
+}
+
+#[test]
+fn state_rebuilds_on_reset_and_on_a_new_rule() {
+    let rule = compile_rule(COUNTER).unwrap();
+    let mut sim = Simulation::new(dims(4, 1, 1), BoundaryMode::Toroidal).unwrap();
+    let mut state = RuleState::new();
+    for _ in 0..3 {
+        step_simulation(&mut sim, &rule, &mut state).unwrap();
+    }
+    // Reset: the generation counter returns to 0, so `init` runs again.
+    sim.set_generation(0);
+    step_simulation(&mut sim, &rule, &mut state).unwrap();
+    assert_eq!(cell0(&sim), 11);
+    // The same source compiled again is a new rule and starts from `init`.
+    let again = compile_rule(COUNTER).unwrap();
+    step_simulation(&mut sim, &again, &mut state).unwrap();
+    assert_eq!(cell0(&sim), 11);
+}
+
+#[test]
+fn tick_reads_the_grid_and_cells_see_one_consistent_value() {
+    // The globals hold the number of live cells; every cell reads the same number.
+    let script = "fn tick(g) { g.set(\"live\", g.count(1)); }\n\
+                  fn step(ctx) { ctx.global(\"live\") }";
+    let rule = compile_rule(script).unwrap();
+    let mut sim = Simulation::new(dims(5, 1, 1), BoundaryMode::Toroidal).unwrap();
+    sim.replace_cells(vec![1, 0, 1, 1, 0]).unwrap();
+    step_simulation(&mut sim, &rule, &mut RuleState::new()).unwrap();
+    assert_eq!(sim.current(), &[3, 3, 3, 3, 3]);
+}
+
+#[test]
+fn a_failing_tick_leaves_grid_and_state_untouched() {
+    let script = "fn tick(g) { if g.generation() == 1 { g.get(\"missing\"); } g.set(\"a\", g.generation()); }\n\
+                  fn step(ctx) { ctx.global(\"a\") + 1 }";
+    let rule = compile_rule(script).unwrap();
+    let mut sim = Simulation::new(dims(3, 1, 1), BoundaryMode::Toroidal).unwrap();
+    let mut state = RuleState::new();
+    step_simulation(&mut sim, &rule, &mut state).unwrap();
+    let before = sim.current().to_vec();
+    let err = step_simulation(&mut sim, &rule, &mut state).unwrap_err();
+    assert!(err.to_string().starts_with("tick failed:"), "{err}");
+    assert!(err.to_string().contains("unknown global"), "{err}");
+    assert_eq!(sim.current(), &before[..]);
+    assert_eq!(sim.generation(), 1);
+}
+
+#[test]
+fn unknown_globals_and_non_numbers_are_errors() {
+    let e = compile_rule("fn step(ctx) { ctx.global(\"nope\") }").unwrap_err();
+    assert!(e.message.contains("unknown global"), "{e}");
+    let e = compile_rule("fn init(g) { g.set(\"x\", \"text\"); }\nfn step(ctx) { 0 }").unwrap_err();
+    assert!(e.message.contains("must be a number"), "{e}");
+    let many = "fn init(g) { for i in 0..40 { g.set(\"k\" + i, i); } }\nfn step(ctx) { 0 }";
+    assert!(
+        compile_rule(many)
+            .unwrap_err()
+            .message
+            .contains("more than")
+    );
+}
+
+#[test]
+fn tick_randomness_is_reproducible_and_globals_disable_the_skip() {
+    let script =
+        "fn tick(g) { g.set(\"r\", g.random_int(200)); }\nfn step(ctx) { ctx.global(\"r\") }";
+    let run = || {
+        let rule = compile_rule(script).unwrap();
+        let mut sim = Simulation::new(dims(2, 1, 1), BoundaryMode::Toroidal).unwrap();
+        let mut state = RuleState::new();
+        (0..6)
+            .map(|_| {
+                step_simulation(&mut sim, &rule, &mut state).unwrap();
+                cell0(&sim)
+            })
+            .collect::<Vec<_>>()
+    };
+    let a = run();
+    assert_eq!(a, run());
+    assert!(
+        a.windows(2).any(|w| w[0] != w[1]),
+        "values should vary: {a:?}"
+    );
+    assert!(!compile_rule(script).unwrap().is_quiescent());
+}
+
+#[test]
+fn rules_without_hooks_are_unaffected() {
+    let rule = compile_rule("fn step(ctx) { ctx.state() }").unwrap();
+    assert!(rule.is_quiescent());
 }
