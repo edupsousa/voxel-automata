@@ -11,7 +11,12 @@ pub struct LineVertex {
     pub color: [f32; 4],
 }
 
-pub const BBOX_COLOR: [f32; 4] = [0.75, 0.75, 0.8, 1.0];
+/// Edge colors per axis: X red, Y green, Z blue.
+pub const AXIS_COLORS: [[f32; 4]; 3] = [
+    [0.95, 0.3, 0.3, 1.0],
+    [0.35, 0.9, 0.35, 1.0],
+    [0.4, 0.55, 1.0, 1.0],
+];
 
 /// 12 edges (24 vertices) of the lattice box, centered on the origin.
 pub fn bbox_lines(dims: GridDimensions) -> Vec<LineVertex> {
@@ -29,16 +34,17 @@ pub fn bbox_lines(dims: GridDimensions) -> Vec<LineVertex> {
     };
     let mut out = Vec::with_capacity(24);
     for a in 0..8usize {
-        for bit in [1usize, 2, 4] {
+        for (axis, bit) in [1usize, 2, 4].into_iter().enumerate() {
             let b = a | bit;
             if b != a {
+                let color = AXIS_COLORS[axis];
                 out.push(LineVertex {
                     position: corner(a),
-                    color: BBOX_COLOR,
+                    color,
                 });
                 out.push(LineVertex {
                     position: corner(b),
-                    color: BBOX_COLOR,
+                    color,
                 });
             }
         }
@@ -162,6 +168,7 @@ mod tests {
             );
             let axis = d.iter().position(|&x| x > 0.0).unwrap_or(0);
             lengths[axis] += 1;
+            assert_eq!(e[0].color, AXIS_COLORS[axis]);
             assert_eq!(d[axis], [4.0, 6.0, 8.0][axis]);
         }
         assert_eq!(lengths, [4, 4, 4]);
