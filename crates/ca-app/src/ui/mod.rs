@@ -140,11 +140,11 @@ impl UiModel {
         });
         Panel::right("right").default_size(250.0).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
+                controls::files(ui, self, &mut actions);
+                ui.separator();
                 controls::active_state(ui, metrics);
                 ui.separator();
                 colors::draw(ui, self);
-                ui.separator();
-                controls::files(ui, self, &mut actions);
             });
         });
         Panel::bottom("editor")
