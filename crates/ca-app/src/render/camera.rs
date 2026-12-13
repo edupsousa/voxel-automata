@@ -6,9 +6,10 @@
 use glam::camera::rh::proj::directx::perspective; // NDC: y up, z in 0..1 (wgpu)
 use glam::camera::rh::view::look_at_mat4;
 use glam::{Mat4, Vec3};
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
-const PITCH_LIMIT: f32 = FRAC_PI_2 - 0.001;
+/// The Top preset stops just short of the pole.
+const TOP_PITCH: f32 = FRAC_PI_2 - 0.001;
 const MIN_DISTANCE: f32 = 0.5;
 const MAX_DISTANCE: f32 = 50_000.0;
 /// Zoom factor per scroll "notch": `distance *= exp(-notches * ZOOM_RATE)`.
@@ -64,15 +65,16 @@ impl Camera {
         self.target + self.distance * Vec3::new(cp * sy, sp, cp * cy)
     }
 
-    /// World-space direction of screen-up (unit length).
+    /// World-space direction of screen-up (unit length). It is the eye's path as the pitch
+    /// grows, so it stays well-defined at the poles and turns upside down past them.
     pub fn up(&self) -> Vec3 {
-        let forward = (self.target - self.eye()).normalize_or_zero();
-        let right = forward.cross(Vec3::Y).normalize_or_zero();
-        right.cross(forward)
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        Vec3::new(-sp * sy, cp, -sp * cy)
     }
 
     pub fn view(&self) -> Mat4 {
-        look_at_mat4(self.eye(), self.target, Vec3::Y)
+        look_at_mat4(self.eye(), self.target, self.up())
     }
 
     pub fn projection(&self) -> Mat4 {
@@ -100,8 +102,12 @@ impl Camera {
 
     /// Rotates by a pixel drag; dragging right turns the scene right.
     pub fn orbit(&mut self, dx_px: f32, dy_px: f32, radians_per_px: f32) {
-        self.yaw -= dx_px * radians_per_px;
-        self.pitch = (self.pitch + dy_px * radians_per_px).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+        // Upside down, a drag to the right must still turn the scene to the right.
+        let flip = if self.pitch.cos() < 0.0 { -1.0 } else { 1.0 };
+        self.yaw -= flip * dx_px * radians_per_px;
+        // Pitch goes all the way around, so the scene can be turned upside down.
+        let pitch = self.pitch + dy_px * radians_per_px;
+        self.pitch = (pitch + PI).rem_euclid(TAU) - PI;
     }
 
     /// Pans in the view plane so the scene follows the cursor.
@@ -111,8 +117,8 @@ impl Camera {
         }
         let world_per_px = 2.0 * self.distance * (self.fov_y * 0.5).tan() / viewport_height_px;
         let forward = (self.target - self.eye()).normalize_or_zero();
-        let right = forward.cross(Vec3::Y).normalize_or_zero();
-        let up = right.cross(forward);
+        let up = self.up();
+        let right = forward.cross(up);
         self.target += (-dx_px * right + dy_px * up) * world_per_px;
     }
 
@@ -126,7 +132,7 @@ impl Camera {
         let (yaw, pitch) = match preset {
             ViewPreset::Isometric => (FRAC_PI_4, (1.0f32 / 2.0f32.sqrt()).atan()),
             ViewPreset::Front => (0.0, 0.0),
-            ViewPreset::Top => (0.0, PITCH_LIMIT),
+            ViewPreset::Top => (0.0, TOP_PITCH),
             ViewPreset::Side => (FRAC_PI_2, 0.0),
         };
         self.yaw = yaw;
@@ -174,7 +180,7 @@ mod tests {
         let mut c = Camera::default();
         c.apply_preset(ViewPreset::Front);
         assert!(close(c.up(), Vec3::Y));
-        c.pitch = PITCH_LIMIT;
+        c.pitch = TOP_PITCH;
         c.yaw = 0.0;
         let up = c.up();
         assert!(
@@ -203,13 +209,20 @@ mod tests {
     }
 
     #[test]
-    fn pitch_is_clamped_and_never_degenerate() {
+    fn pitch_wraps_so_the_scene_can_turn_upside_down() {
         let mut c = Camera::default();
-        c.orbit(0.0, 1e6, 0.01);
-        assert!(c.pitch <= PITCH_LIMIT);
+        c.orbit(0.0, std::f32::consts::PI * 100.0, 0.01);
+        assert!(c.pitch.abs() <= std::f32::consts::PI);
         assert!(c.view_proj().to_cols_array().iter().all(|v| v.is_finite()));
-        c.orbit(0.0, -1e9, 0.01);
-        assert!(c.pitch >= -PITCH_LIMIT);
+        // Half a turn up and over: the eye is on the far side and screen-up points down.
+        let mut c = Camera::default();
+        c.apply_preset(ViewPreset::Front);
+        c.orbit(0.0, 180.0, std::f32::consts::PI / 180.0);
+        assert!(c.up().y < -0.99, "upside down: {}", c.up());
+        assert!(c.eye().z < 0.0);
+        let up = c.up();
+        let forward = (c.target - c.eye()).normalize();
+        assert!(up.dot(forward).abs() < 1e-4);
     }
 
     #[test]

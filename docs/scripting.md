@@ -285,8 +285,8 @@ fn step(ctx) {
 | `g.random()` `g.chance(p)` `g.random_int(n)` | | The same as the [cell versions](#randomness), reproducible from the generation number. |
 
 - `g.view_up()` makes a run depend on the viewer: the same seed gives a different result if you
-  move the camera. The camera cannot roll, so the vector tilts away from `+Y` as you orbit up or
-  down, and it never points below the horizon.
+  move the camera. Orbiting up or down tilts the vector away from `+Y`, all the way to `-Y` when the
+  scene is upside down. The camera cannot roll sideways.
 - The cells see the values `tick` left, all at once. `ctx.global(name)` cannot set anything.
 - Globals are numbers only, at most 32 of them, with names up to 64 bytes long.
 - `init` and `tick` have the same 5000-operation budget as a cell, and can use constants and
