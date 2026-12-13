@@ -4,6 +4,14 @@ All notable changes to this project are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/) (before 1.0, a minor bump may break things).
 
+## [Unreleased]
+
+### Added
+
+- Samples: Rule 110 spacetime diagram, Langton's ant, a Turing machine (4-state busy beaver),
+  an Abelian sandpile, the Ising model, an HPP lattice gas, a spatial prisoner's dilemma and an
+  odd-even sorting network. Each starts with comments on what to expect and what to tweak.
+
 ## [0.2.1] - 2026-12-13
 
 ### Fixed

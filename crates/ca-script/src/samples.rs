@@ -9,6 +9,8 @@ use ca_core::seed::{SeedKind, SeedParams, SeedShape, generate};
 use ca_core::settings::{CameraSettings, PaletteSettings};
 use ca_core::{BoundaryMode, GridDimensions};
 
+mod computing;
+
 pub struct Sample {
     pub file_name: &'static str,
     pub title: &'static str,
@@ -1359,6 +1361,7 @@ pub fn all() -> Vec<Sample> {
             front: false,
         }),
     });
+    out.extend(computing::all());
     for sample in &mut out {
         if let Some(notes) = notes_for(sample.file_name) {
             sample.config.rule_script = format!("{notes}{}", sample.config.rule_script);
