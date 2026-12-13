@@ -43,8 +43,6 @@ pub enum Action {
     SetBoundary,
     CameraPreset(ViewPreset),
     FrameCamera,
-    SaveSnapshot,
-    LoadSnapshot,
     SaveConfig,
     LoadConfig,
 }

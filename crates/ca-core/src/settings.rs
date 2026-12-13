@@ -21,22 +21,3 @@ pub struct CameraSettings {
     pub pitch: f32,
     pub distance: f32,
 }
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct VisualizationSettings {
-    pub palette: PaletteSettings,
-    pub camera: Option<CameraSettings>,
-}
-
-impl Default for VisualizationSettings {
-    fn default() -> Self {
-        Self {
-            palette: PaletteSettings::Gradient {
-                min_state: 1,
-                max_state: 255,
-                stops: vec![(0.0, [0.1, 0.4, 1.0, 1.0]), (1.0, [1.0, 0.3, 0.1, 1.0])],
-            },
-            camera: None,
-        }
-    }
-}

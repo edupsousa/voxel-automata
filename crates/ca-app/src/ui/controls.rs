@@ -1,4 +1,4 @@
-//! Transport bar, grid configuration, seeding, view options, stats and snapshots.
+//! Transport bar, grid configuration, seeding, view options and stats.
 
 use super::{Action, Metrics, SeedShape, UiModel};
 use crate::render::camera::ViewPreset;
@@ -196,17 +196,6 @@ pub fn files(ui: &mut Ui, m: &mut UiModel, out: &mut Vec<Action>) {
         }
         if ui.button("Load .caconf").clicked() {
             out.push(Action::LoadConfig);
-        }
-    });
-    ui.add_space(6.0);
-    ui.heading("Snapshots");
-    ui.small("The current generation only.");
-    ui.horizontal(|ui| {
-        if ui.button("Save .casnap").clicked() {
-            out.push(Action::SaveSnapshot);
-        }
-        if ui.button("Load .casnap").clicked() {
-            out.push(Action::LoadSnapshot);
         }
     });
     if !m.file_message.is_empty() {

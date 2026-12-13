@@ -470,8 +470,6 @@ mod tests {
     /// The spec's final integration checklist, driven headlessly through the worker.
     #[test]
     fn end_to_end_workflow_from_the_spec() {
-        use ca_core::settings::VisualizationSettings;
-        use ca_core::snapshot::{Cells, Snapshot};
         use ca_script::engine::RuleSlot;
 
         let dims = GridDimensions {
@@ -502,15 +500,9 @@ mod tests {
         }
         let stepped = wait_for(|| w.poll_frame().filter(|f| f.generation == 50));
 
-        // Export a checkpoint.
-        let snap = Snapshot {
-            dims,
-            boundary: BoundaryMode::Toroidal,
-            cells: Cells::U8(stepped.cells.as_ref().clone()),
-            rule_script: slot.active().map(|r| r.source().to_string()),
-            visualization: VisualizationSettings::default(),
-        };
-        let bytes = snap.to_bytes().unwrap();
+        // Remember the checkpoint to reload later.
+        let checkpoint = stepped.cells.as_ref().clone();
+        let rule_script = slot.active().map(|r| r.source().to_string());
 
         // An invalid edit reports line/column and leaves the running rule untouched.
         let err = slot.apply("fn step(ctx) {\n  let x = ;\n}").unwrap_err();
@@ -523,7 +515,7 @@ mod tests {
         let still_running = wait_for(|| w.poll_frame().filter(|f| f.generation == 51));
         assert_eq!(still_running.dims, dims);
 
-        // Clear, then reload the checkpoint: dimensions, cells and rule all restore.
+        // Clear, then reload the checkpoint: dimensions and cells restore.
         w.send(Command::Seed {
             kind: SeedKind::Clear,
             state: 1,
@@ -532,22 +524,15 @@ mod tests {
             wait_for(|| w.poll_frame().filter(|f| f.generation == 0)).active,
             0
         );
-        let back = Snapshot::from_bytes(&bytes).unwrap();
-        let Cells::U8(cells) = back.cells else {
-            panic!("expected 8-bit cells")
-        };
         w.send(Command::Load {
-            dims: back.dims,
+            dims,
             boundary: BoundaryMode::Toroidal,
-            cells,
+            cells: checkpoint,
         });
         let restored = wait_for(|| w.poll_frame().filter(|f| f.active > 0));
         assert_eq!(*restored.cells, *stepped.cells);
         assert_eq!(restored.dims, dims);
-        assert_eq!(
-            back.rule_script.as_deref(),
-            Some(presets::LIFE_3D_5766.source)
-        );
+        assert_eq!(rule_script.as_deref(), Some(presets::LIFE_3D_5766.source));
     }
 
     #[test]

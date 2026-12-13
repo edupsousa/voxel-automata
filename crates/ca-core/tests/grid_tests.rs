@@ -1,11 +1,12 @@
 #![allow(clippy::unwrap_used)]
-//! Verification Gate 1: toroidal wrapping, bounded clamping, snapshot fidelity.
+//! Verification Gate 1: toroidal wrapping, bounded clamping, configuration fidelity.
+use ca_core::config::{ConfigError, WorkbenchConfig};
 use ca_core::grid::{Grid, GridError};
 use ca_core::neighborhood::{
     cell_at, count_moore, count_moore_nonzero, count_von_neumann, resolve_coord,
 };
-use ca_core::settings::VisualizationSettings;
-use ca_core::snapshot::{Cells, Snapshot, SnapshotError};
+use ca_core::seed::SeedParams;
+use ca_core::settings::PaletteSettings;
 use ca_core::{BoundaryMode, GridDimensions};
 use proptest::prelude::*;
 
@@ -210,68 +211,62 @@ fn grid_construction_and_access() {
     assert_eq!(g.get(0, 3, 0), None);
 }
 
-fn sample(cells: Cells, d: GridDimensions) -> Snapshot {
-    Snapshot {
+fn sample_config(cells: Vec<u8>, d: GridDimensions) -> WorkbenchConfig {
+    WorkbenchConfig {
         dims: d,
         boundary: BoundaryMode::Bounded { border_state: 3 },
-        cells,
-        rule_script: Some("fn step(ctx) { 0 }".into()),
-        visualization: VisualizationSettings::default(),
+        rule_script: "fn step(ctx) { 0 }".into(),
+        seed: SeedParams::default(),
+        tps: 12.5,
+        uncapped: false,
+        palette: PaletteSettings::Discrete(vec![(1, [0.1, 0.2, 0.3, 1.0])]),
+        camera: None,
+        clip_min: [0; 3],
+        clip_max: [d.width as u32 - 1, d.height as u32 - 1, d.depth as u32 - 1],
+        show_ghosts: false,
+        show_bounding_box: true,
+        initial_cells: cells,
     }
 }
 
 proptest! {
     #[test]
-    fn snapshot_roundtrip_u8(w in 1usize..12, h in 1usize..12, d in 1usize..6, seed in any::<u64>()) {
+    fn config_roundtrip(w in 1usize..12, h in 1usize..12, d in 1usize..6, seed in any::<u64>()) {
         let dm = dims(w, h, d);
         let mut s = seed;
         let cells: Vec<u8> = (0..dm.total_cells()).map(|_| {
             s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             (s >> 56) as u8
         }).collect();
-        let snap = sample(Cells::U8(cells), dm);
-        let back = Snapshot::from_bytes(&snap.to_bytes().unwrap()).unwrap();
-        prop_assert_eq!(back, snap);
-    }
-
-    #[test]
-    fn snapshot_roundtrip_u16(w in 1usize..8, h in 1usize..8, d in 1usize..4, seed in any::<u16>()) {
-        let dm = dims(w, h, d);
-        let cells: Vec<u16> = (0..dm.total_cells()).map(|i| (i as u16).wrapping_mul(seed | 1)).collect();
-        let mut snap = sample(Cells::U16(cells), dm);
-        snap.boundary = BoundaryMode::Toroidal;
-        snap.rule_script = None;
-        let back = Snapshot::from_bytes(&snap.to_bytes().unwrap()).unwrap();
-        prop_assert_eq!(back, snap);
+        let cfg = sample_config(cells, dm);
+        let back = WorkbenchConfig::from_bytes(&cfg.to_bytes().unwrap()).unwrap();
+        prop_assert_eq!(back, cfg);
     }
 }
 
 #[test]
-fn snapshot_rejects_bad_input() {
-    let snap = sample(Cells::U8(vec![1; 8]), dims(2, 2, 2));
-    let bytes = snap.to_bytes().unwrap();
-
+fn config_rejects_bad_input() {
+    let cfg = sample_config(vec![1; 8], dims(2, 2, 2));
+    let bytes = cfg.to_bytes().unwrap();
     assert!(matches!(
-        Snapshot::from_bytes(b"NOPE"),
-        Err(SnapshotError::Truncated)
+        WorkbenchConfig::from_bytes(b"NOPE"),
+        Err(ConfigError::Truncated)
     ));
     assert!(matches!(
-        Snapshot::from_bytes(b"NOTCASNAP!"),
-        Err(SnapshotError::BadMagic)
+        WorkbenchConfig::from_bytes(b"NOTCACONF!"),
+        Err(ConfigError::BadMagic)
     ));
-
     let mut v = bytes.clone();
     v[6] = 99;
     assert!(matches!(
-        Snapshot::from_bytes(&v),
-        Err(SnapshotError::UnsupportedVersion(99))
+        WorkbenchConfig::from_bytes(&v),
+        Err(ConfigError::UnsupportedVersion(99))
     ));
-
-    assert!(Snapshot::from_bytes(&bytes[..bytes.len() / 2]).is_err());
-
-    let bad = sample(Cells::U8(vec![1; 5]), dims(2, 2, 2));
+    assert!(WorkbenchConfig::from_bytes(&bytes[..bytes.len() / 2]).is_err());
+    let mut bad = cfg;
+    bad.initial_cells.pop();
     assert!(matches!(
         bad.to_bytes(),
-        Err(SnapshotError::CellCountMismatch { .. })
+        Err(ConfigError::CellCountMismatch { .. })
     ));
 }

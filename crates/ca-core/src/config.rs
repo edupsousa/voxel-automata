@@ -197,7 +197,7 @@ mod tests {
     fn rejects_foreign_truncated_and_inconsistent_files() {
         let bytes = sample().to_bytes().unwrap();
         assert!(matches!(
-            WorkbenchConfig::from_bytes(b"CASNAP\x01\x00"),
+            WorkbenchConfig::from_bytes(b"NOTCFG\x01\x00"),
             Err(ConfigError::BadMagic)
         ));
         assert!(matches!(
@@ -217,16 +217,6 @@ mod tests {
         assert!(matches!(
             bad.to_bytes(),
             Err(ConfigError::CellCountMismatch { .. })
-        ));
-    }
-
-    #[test]
-    fn snapshots_and_configs_are_not_interchangeable() {
-        use crate::snapshot::{Snapshot, SnapshotError};
-        let cfg_bytes = sample().to_bytes().unwrap();
-        assert!(matches!(
-            Snapshot::from_bytes(&cfg_bytes),
-            Err(SnapshotError::BadMagic)
         ));
     }
 }

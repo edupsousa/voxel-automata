@@ -18,7 +18,7 @@ live cell as a voxel. It runs on Linux and Windows.
 - **Random numbers that replay.** `random()` and `chance(p)` give the same run every time you reset.
 - **Color mapping.** Give each state its own color, use a gradient, or hide states you do not want to see.
 - **Slice isolation** cuts the grid on any axis to see inside it.
-- **Save everything.** `.caconf` stores a full setup and `.casnap` stores one generation.
+- **Save everything.** `.caconf` stores a full setup: rule, grid, seed, colors, camera and the initial state.
 - **20 ready-made samples**: Game of Life and relatives, Wireworld, forest fire, epidemic, rain, clouds and more.
 
 ![The workbench: grid, seed and slice controls on the left, the 3D view in the middle, the rule editor below, and color and file controls on the right](docs/img/rain.png)
@@ -128,7 +128,6 @@ hidden flags inside the cell state.
 | File | Holds | When you load it |
 |---|---|---|
 | `.caconf` | the whole setup: rule, grid size, edges, seed, speed, colors, camera, slice bounds, view options and the initial state | the simulation resets to that initial state and waits, paused |
-| `.casnap` | one generation: cells, edges, rule, colors and camera | the simulation continues from that generation |
 
 The window title shows the name of the loaded `.caconf`.
 
@@ -137,11 +136,10 @@ The window title shows the name of the loaded `.caconf`.
 | Option | Effect |
 |---|---|
 | `--config FILE` | load a `.caconf` at start |
-| `--load FILE` | load a `.casnap` at start |
 | `--play` | start playing |
 | `--ghosts` | show the ghost layer |
 | `--frames N` | draw N frames, print a summary line, then exit |
-| `--save FILE`, `--save-config FILE` | write a `.casnap` or `.caconf` when `--frames` ends |
+| `--save-config FILE` | write a `.caconf` when `--frames` ends |
 | `--screenshot FILE` | save a PNG of the window when `--frames` ends (default 120 frames) |
 | `--record DIR` | save numbered PNG frames into `DIR` while running `--frames N` |
 | `--record-every K`, `--orbit DEG` | capture every Kth frame (default 3) and turn the camera `DEG` degrees after each one |
@@ -163,7 +161,7 @@ Run these inside the dev shell (`nix develop`).
 The code is split into three crates:
 
 ```
-crates/ca-core    grid, boundaries, neighborhoods, seeding, snapshots, parallel stepping
+crates/ca-core    grid, boundaries, neighborhoods, seeding, `.caconf` files, parallel stepping
 crates/ca-script  sandboxed Rhai engine, rule API, presets, samples
 crates/ca-app     window, renderer and UI (winit + wgpu + egui)
 assets/presets    example rule scripts (.rhai)
