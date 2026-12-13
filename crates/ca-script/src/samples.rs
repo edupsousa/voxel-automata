@@ -563,9 +563,10 @@ const SNOW_GLOBE: &str = r#"// Snow globe. 1 glass, 2 base, 3 snow, 4 ground, 5 
 // is free and it wins against the other flakes aiming at the same cell, and the target pulls it
 // in by running the same check.
 
-const P_FALL = 0.55;   // chance per step that a flake falls straight down
-const P_DIAG = 0.2;    // ... falls and drifts sideways
-const P_DRIFT = 0.1;   // ... only drifts sideways (the rest hang in the water)
+const P_FALL = 0.22;   // chance per step that a flake sinks one cell (a thick liquid: slow)
+const P_DIAG = 0.1;    // ... sinks and drifts sideways (this is also how snow slides down a pile)
+const P_DRIFT = 0.05;  // ... only drifts sideways, and only while it is in open water
+const HOLD = 4;        // steps the sideways drift keeps its direction, so flakes meander
 const SWITCH = 0.15;   // how much another axis must lead before "down" changes axis
 
 fn set_vec(g, name, axis, sign) {
@@ -590,10 +591,14 @@ fn tick(g) {
     let axis = if u[best].abs() > u[cur].abs() + SWITCH { best } else { cur };
     set_vec(g, "g", axis, if u[axis] > 0.0 { -1 } else { 1 });
 
-    // Sideways drift: one of the four directions across gravity, the same for every flake.
-    let pick = g.random_int(4);
-    let across = if pick < 2 { (axis + 1) % 3 } else { (axis + 2) % 3 };
-    set_vec(g, "l", across, if pick % 2 == 0 { 1 } else { -1 });
+    // Sideways drift: one of the four directions across gravity, the same for every flake. It
+    // changes only every HOLD steps (or at once when gravity turns), so flakes meander slowly
+    // instead of jittering.
+    if g.generation() % HOLD == 0 || axis != cur {
+        let pick = g.random_int(4);
+        let across = if pick < 2 { (axis + 1) % 3 } else { (axis + 2) % 3 };
+        set_vec(g, "l", across, if pick % 2 == 0 { 1 } else { -1 });
+    }
 }
 
 // Move k of a flake: 0 straight down, 1 down and sideways, 2 sideways.
@@ -601,10 +606,14 @@ fn mvec(k, g, l) {
     if k == 0 { g } else if k == 1 { [g[0] + l[0], g[1] + l[1], g[2] + l[2]] } else { l }
 }
 
-// The move the flake at this offset chose, or -1 if it stays put.
-fn move_at(ctx, ox, oy, oz) {
+// The move the flake at this offset chose, or -1 if it stays put. A flake resting on something
+// never drifts sideways on its own, so settled snow stays settled.
+fn move_at(ctx, ox, oy, oz, g) {
     let r = ctx.random_at(ox, oy, oz);
-    if r < P_FALL { 0 } else if r < P_FALL + P_DIAG { 1 } else if r < P_FALL + P_DIAG + P_DRIFT { 2 } else { -1 }
+    if r < P_FALL { return 0; }
+    if r < P_FALL + P_DIAG { return 1; }
+    if r < P_FALL + P_DIAG + P_DRIFT && ctx.neighbor(ox + g[0], oy + g[1], oz + g[2]) == 0 { return 2; }
+    -1
 }
 
 // Which move wins the cell at offset t, or -1 if no flake gets it (the cell must be empty).
@@ -614,7 +623,7 @@ fn winner(ctx, t, g, l) {
         let ox = t[0] - m[0];
         let oy = t[1] - m[1];
         let oz = t[2] - m[2];
-        if ctx.neighbor(ox, oy, oz) == 3 && move_at(ctx, ox, oy, oz) == k { return k; }
+        if ctx.neighbor(ox, oy, oz) == 3 && move_at(ctx, ox, oy, oz, g) == k { return k; }
     }
     -1
 }
@@ -630,7 +639,7 @@ fn step(ctx) {
     if s == 0 {
         return if winner(ctx, [0, 0, 0], g, l) >= 0 { 3 } else { 0 };
     }
-    let k = move_at(ctx, 0, 0, 0);
+    let k = move_at(ctx, 0, 0, 0, g);
     if k < 0 { return 3; }
     let m = mvec(k, g, l);
     if ctx.neighbor(m[0], m[1], m[2]) != 0 { return 3; }
@@ -1497,7 +1506,7 @@ mod tests {
             let mut state = RuleState::new();
             state.set_view_up(up);
             let (start, count) = mean(&sim, axis);
-            for _ in 0..80 {
+            for _ in 0..200 {
                 step_simulation(&mut sim, &rule, &mut state).unwrap();
             }
             let (end, now) = mean(&sim, axis);
@@ -1507,5 +1516,34 @@ mod tests {
                 "axis {axis}: mean moved from {start:.1} to {end:.1}"
             );
         }
+    }
+
+    #[test]
+    fn snow_settles_and_stays_put() {
+        let s = all()
+            .into_iter()
+            .find(|s| s.file_name == "snow_globe.caconf")
+            .unwrap();
+        let c = &s.config;
+        let rule = compile_rule(&c.rule_script).unwrap();
+        let mut sim = Simulation::from_cells(c.dims, c.boundary, c.initial_cells.clone()).unwrap();
+        let mut state = RuleState::new();
+        let flakes = c.initial_cells.iter().filter(|&&v| v == 3).count();
+        for _ in 0..600 {
+            step_simulation(&mut sim, &rule, &mut state).unwrap();
+        }
+        let before = sim.current().to_vec();
+        for _ in 0..10 {
+            step_simulation(&mut sim, &rule, &mut state).unwrap();
+        }
+        let moved = before
+            .iter()
+            .zip(sim.current())
+            .filter(|(a, b)| (**a == 3) != (**b == 3))
+            .count();
+        assert!(
+            moved * 100 < flakes,
+            "{moved} cells changed in 10 steps with {flakes} flakes"
+        );
     }
 }
