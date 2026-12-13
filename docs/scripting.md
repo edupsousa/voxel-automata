@@ -353,6 +353,12 @@ arithmetic expression into several statements or small helper functions.
   empty cell's result is no longer predictable. A rule that reads `generation()` or a
   [global](#globals-init-and-tick) keeps the skip: the engine repeats the check with each
   generation's values, so a rule that wakes up empty cells later still works.
+- **Keep the skip with an early exit.** The check runs the rule once on an empty cell and
+  records only what that run actually touched. So if a rule that needs `x()`, `y()` or random
+  numbers starts with an early exit for the empty case, such as
+  `if ctx.state() == 0 && ctx.count_moore_nonzero() == 0 { return 0; }`, the skip stays on.
+  Only do this when it is true: nothing may appear out of nothing. The 3D bonfire sample went
+  from about 160 ms to about 20 ms per step this way.
 - Prefer the counters (`count_*`) over many `neighbor` calls: they are native and take a fast
   path for interior cells.
 - Each operation counts toward the 5000 budget, so tight loops over big ranges are

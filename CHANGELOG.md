@@ -10,7 +10,7 @@ All notable changes to this project are listed here. The format follows
 
 - Samples: Rule 110 spacetime diagram, Langton's ant, a Turing machine (4-state busy beaver),
   an Abelian sandpile, the Ising model, an HPP lattice gas, a spatial prisoner's dilemma and an
-  odd-even sorting network, and a 2D fire. Each starts with comments on what to expect and what to tweak.
+  odd-even sorting network, a 2D fire and a 3D bonfire. Each starts with comments on what to expect and what to tweak.
 
 ## [0.2.1] - 2026-12-13
 
