@@ -4,6 +4,19 @@ All notable changes to this project are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/) (before 1.0, a minor bump may break things).
 
+## [0.2.1] - 2026-12-13
+
+### Fixed
+
+- The cyclic spirals sample froze after a few generations; it now uses 5 states and keeps turning.
+- The flood sample now conserves water: a spring feeds drops that fall, slide downhill and level out,
+  instead of an endless wall of water that flooded everything up to the source's height.
+- The clouds and amoeba sample descriptions now say what the rules do (they settle into a stable shape).
+
+### Added
+
+- Sample scripts now start with comments on what to expect and what to tweak.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added
@@ -51,6 +64,7 @@ All notable changes to this project are listed here. The format follows
 First release: Rhai rule scripts, a parallel 3D cellular automata engine, a voxel renderer, and
 sample configurations.
 
+[0.2.1]: https://github.com/edupsousa/voxel-automata/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/edupsousa/voxel-automata/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/edupsousa/voxel-automata/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/edupsousa/voxel-automata/releases/tag/v0.1.0
