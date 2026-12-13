@@ -470,7 +470,8 @@ mod tests {
     /// The spec's final integration checklist, driven headlessly through the worker.
     #[test]
     fn end_to_end_workflow_from_the_spec() {
-        use ca_core::snapshot::{Cells, Snapshot, VisualizationSettings};
+        use ca_core::settings::VisualizationSettings;
+        use ca_core::snapshot::{Cells, Snapshot};
         use ca_script::engine::RuleSlot;
 
         let dims = GridDimensions {

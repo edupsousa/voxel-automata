@@ -1,23 +1,71 @@
 //! `.caconf` workbench configuration: everything needed to reproduce a session setup
 //! (rule, lattice, seeding, speed, colors, camera, view) plus the initial (t = 0) state.
 //!
-//! Unlike a snapshot, which captures the *current* generation, a configuration captures how
-//! the experiment is *set up*; loading one resets the simulation to its initial state.
+//! A configuration captures how the experiment is *set up*; loading one resets the simulation to
+//! its initial state.
 //!
 //! Layout: `b"CACONF"` magic, `u16` LE version, bincode body, zstd-compressed initial cells.
 
 use crate::grid::{BoundaryMode, GridDimensions};
 use crate::seed::SeedParams;
-use crate::snapshot::{
-    CameraSettings, PaletteSettings, SnapshotError, compress_bytes, decompress_exact,
-};
+use crate::settings::{CameraSettings, PaletteSettings};
 use serde::{Deserialize, Serialize};
 
 pub const MAGIC: &[u8; 6] = b"CACONF";
 pub const FORMAT_VERSION: u16 = 1;
 const HEADER_LEN: usize = MAGIC.len() + 2;
 
-pub type ConfigError = SnapshotError;
+const ZSTD_LEVEL: i32 = 3;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("not a recognized workbench file (bad magic)")]
+    BadMagic,
+    #[error("unsupported configuration version {0} (this build reads {FORMAT_VERSION})")]
+    UnsupportedVersion(u16),
+    #[error("configuration is truncated")]
+    Truncated,
+    #[error("invalid dimensions {0}x{1}x{2}")]
+    InvalidDimensions(usize, usize, usize),
+    #[error("cell data length mismatch (expected {expected} bytes, got {actual})")]
+    LengthMismatch { expected: usize, actual: usize },
+    #[error("cell count {actual} does not match dimensions (expected {expected})")]
+    CellCountMismatch { expected: usize, actual: usize },
+    #[error("decode error: {0}")]
+    Decode(String),
+    #[error("encode error: {0}")]
+    Encode(String),
+    #[error("compression error: {0}")]
+    Compression(#[from] std::io::Error),
+}
+
+/// Upper bound on decoded cell bytes, so a hostile header cannot demand absurd memory.
+const MAX_CELL_BYTES: usize = 1 << 30;
+
+pub(crate) fn compress_bytes(raw: &[u8]) -> Result<Vec<u8>, ConfigError> {
+    Ok(zstd::bulk::compress(raw, ZSTD_LEVEL)?)
+}
+
+/// Decompresses exactly `expected` bytes, allocating only as data actually appears.
+pub(crate) fn decompress_exact(compressed: &[u8], expected: usize) -> Result<Vec<u8>, ConfigError> {
+    use std::io::Read;
+    if expected > MAX_CELL_BYTES {
+        return Err(ConfigError::LengthMismatch {
+            expected: MAX_CELL_BYTES,
+            actual: expected,
+        });
+    }
+    let mut out = Vec::new();
+    let mut decoder = zstd::stream::read::Decoder::new(compressed)?.take(expected as u64 + 1);
+    decoder.read_to_end(&mut out)?;
+    if out.len() != expected {
+        return Err(ConfigError::LengthMismatch {
+            expected,
+            actual: out.len(),
+        });
+    }
+    Ok(out)
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkbenchConfig {
@@ -51,9 +99,9 @@ impl WorkbenchConfig {
         let d = self.dims;
         let expected = d
             .checked_total_cells()
-            .ok_or(SnapshotError::InvalidDimensions(d.width, d.height, d.depth))?;
+            .ok_or(ConfigError::InvalidDimensions(d.width, d.height, d.depth))?;
         if self.initial_cells.len() != expected {
-            return Err(SnapshotError::CellCountMismatch {
+            return Err(ConfigError::CellCountMismatch {
                 expected,
                 actual: self.initial_cells.len(),
             });
@@ -63,7 +111,7 @@ impl WorkbenchConfig {
             compressed_initial: compress_bytes(&self.initial_cells)?,
         };
         let encoded = bincode::serde::encode_to_vec(&body, bincode::config::standard())
-            .map_err(|e| SnapshotError::Encode(e.to_string()))?;
+            .map_err(|e| ConfigError::Encode(e.to_string()))?;
         let mut out = Vec::with_capacity(HEADER_LEN + encoded.len());
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
@@ -73,26 +121,26 @@ impl WorkbenchConfig {
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ConfigError> {
         if bytes.len() < MAGIC.len() {
-            return Err(SnapshotError::Truncated);
+            return Err(ConfigError::Truncated);
         }
         if &bytes[..MAGIC.len()] != MAGIC {
-            return Err(SnapshotError::BadMagic);
+            return Err(ConfigError::BadMagic);
         }
         let ver = bytes
             .get(MAGIC.len()..HEADER_LEN)
-            .ok_or(SnapshotError::Truncated)?;
+            .ok_or(ConfigError::Truncated)?;
         let version = u16::from_le_bytes([ver[0], ver[1]]);
         if version != FORMAT_VERSION {
-            return Err(SnapshotError::UnsupportedVersion(version));
+            return Err(ConfigError::UnsupportedVersion(version));
         }
         let (body, _): (Body, usize) =
             bincode::serde::decode_from_slice(&bytes[HEADER_LEN..], bincode::config::standard())
-                .map_err(|e| SnapshotError::Decode(e.to_string()))?;
+                .map_err(|e| ConfigError::Decode(e.to_string()))?;
         let mut cfg = body.settings;
         let d = cfg.dims;
         let count = d
             .checked_total_cells()
-            .ok_or(SnapshotError::InvalidDimensions(d.width, d.height, d.depth))?;
+            .ok_or(ConfigError::InvalidDimensions(d.width, d.height, d.depth))?;
         cfg.initial_cells = decompress_exact(&body.compressed_initial, count)?;
         Ok(cfg)
     }
@@ -150,17 +198,17 @@ mod tests {
         let bytes = sample().to_bytes().unwrap();
         assert!(matches!(
             WorkbenchConfig::from_bytes(b"CASNAP\x01\x00"),
-            Err(SnapshotError::BadMagic)
+            Err(ConfigError::BadMagic)
         ));
         assert!(matches!(
             WorkbenchConfig::from_bytes(b"CA"),
-            Err(SnapshotError::Truncated)
+            Err(ConfigError::Truncated)
         ));
         let mut v = bytes.clone();
         v[6] = 9;
         assert!(matches!(
             WorkbenchConfig::from_bytes(&v),
-            Err(SnapshotError::UnsupportedVersion(9))
+            Err(ConfigError::UnsupportedVersion(9))
         ));
         assert!(WorkbenchConfig::from_bytes(&bytes[..bytes.len() / 2]).is_err());
 
@@ -168,13 +216,13 @@ mod tests {
         bad.initial_cells.pop();
         assert!(matches!(
             bad.to_bytes(),
-            Err(SnapshotError::CellCountMismatch { .. })
+            Err(ConfigError::CellCountMismatch { .. })
         ));
     }
 
     #[test]
     fn snapshots_and_configs_are_not_interchangeable() {
-        use crate::snapshot::Snapshot;
+        use crate::snapshot::{Snapshot, SnapshotError};
         let cfg_bytes = sample().to_bytes().unwrap();
         assert!(matches!(
             Snapshot::from_bytes(&cfg_bytes),

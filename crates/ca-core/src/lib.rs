@@ -5,6 +5,7 @@ pub mod config;
 pub mod grid;
 pub mod neighborhood;
 pub mod seed;
+pub mod settings;
 pub mod sim;
 pub mod snapshot;
 

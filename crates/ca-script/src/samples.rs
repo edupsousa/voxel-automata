@@ -6,7 +6,7 @@
 
 use ca_core::config::WorkbenchConfig;
 use ca_core::seed::{SeedKind, SeedParams, SeedShape, generate};
-use ca_core::snapshot::{CameraSettings, PaletteSettings};
+use ca_core::settings::{CameraSettings, PaletteSettings};
 use ca_core::{BoundaryMode, GridDimensions};
 
 pub struct Sample {

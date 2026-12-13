@@ -3,44 +3,14 @@
 //! Layout: `b"CASNAP"` magic, `u16` LE format version, then a bincode body whose
 //! cell buffer is zstd-compressed (little-endian bytes for `u16` cells).
 
+use crate::config::{ConfigError, compress_bytes, decompress_exact};
 use crate::grid::{BoundaryMode, GridDimensions};
+use crate::settings::VisualizationSettings;
 use serde::{Deserialize, Serialize};
 
 pub const MAGIC: &[u8; 6] = b"CASNAP";
 pub const FORMAT_VERSION: u16 = 1;
 const HEADER_LEN: usize = MAGIC.len() + 2;
-const ZSTD_LEVEL: i32 = 3;
-/// Upper bound on decoded cell bytes, so a hostile header cannot demand absurd memory.
-pub(crate) const MAX_CELL_BYTES: usize = 1 << 30;
-
-pub(crate) fn compress_bytes(raw: &[u8]) -> Result<Vec<u8>, SnapshotError> {
-    Ok(zstd::bulk::compress(raw, ZSTD_LEVEL)?)
-}
-
-/// Decompresses exactly `expected` bytes, allocating only as data actually appears.
-pub(crate) fn decompress_exact(
-    compressed: &[u8],
-    expected: usize,
-) -> Result<Vec<u8>, SnapshotError> {
-    use std::io::Read;
-    if expected > MAX_CELL_BYTES {
-        return Err(SnapshotError::LengthMismatch {
-            expected: MAX_CELL_BYTES,
-            actual: expected,
-        });
-    }
-    let mut out = Vec::new();
-    let mut decoder = zstd::stream::read::Decoder::new(compressed)?.take(expected as u64 + 1);
-    decoder.read_to_end(&mut out)?;
-    if out.len() != expected {
-        return Err(SnapshotError::LengthMismatch {
-            expected,
-            actual: out.len(),
-        });
-    }
-    Ok(out)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CellWidth {
     U8,
@@ -83,45 +53,6 @@ impl Cells {
     }
 }
 
-/// Color-mapping settings persisted with a snapshot. RGBA floats in `0..=1`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum PaletteSettings {
-    Discrete(Vec<(u16, [f32; 4])>),
-    Gradient {
-        min_state: u16,
-        max_state: u16,
-        stops: Vec<(f32, [f32; 4])>,
-    },
-}
-
-/// Orbit-camera pose, restored with a snapshot.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct CameraSettings {
-    pub target: [f32; 3],
-    pub yaw: f32,
-    pub pitch: f32,
-    pub distance: f32,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct VisualizationSettings {
-    pub palette: PaletteSettings,
-    pub camera: Option<CameraSettings>,
-}
-
-impl Default for VisualizationSettings {
-    fn default() -> Self {
-        Self {
-            palette: PaletteSettings::Gradient {
-                min_state: 1,
-                max_state: 255,
-                stops: vec![(0.0, [0.1, 0.4, 1.0, 1.0]), (1.0, [1.0, 0.3, 0.1, 1.0])],
-            },
-            camera: None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
     pub dims: GridDimensions,
@@ -129,6 +60,18 @@ pub struct Snapshot {
     pub cells: Cells,
     pub rule_script: Option<String>,
     pub visualization: VisualizationSettings,
+}
+
+impl From<ConfigError> for SnapshotError {
+    fn from(e: ConfigError) -> Self {
+        match e {
+            ConfigError::Compression(io) => SnapshotError::Compression(io),
+            ConfigError::LengthMismatch { expected, actual } => {
+                SnapshotError::LengthMismatch { expected, actual }
+            }
+            other => SnapshotError::Decode(other.to_string()),
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

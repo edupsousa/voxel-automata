@@ -1,6 +1,6 @@
 //! State-to-RGBA translators (discrete and gradient).
 
-use ca_core::snapshot::PaletteSettings;
+use ca_core::settings::PaletteSettings;
 use std::collections::HashMap;
 
 pub type Rgba = [f32; 4];

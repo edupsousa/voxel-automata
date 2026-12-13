@@ -4,7 +4,8 @@ use ca_core::grid::{Grid, GridError};
 use ca_core::neighborhood::{
     cell_at, count_moore, count_moore_nonzero, count_von_neumann, resolve_coord,
 };
-use ca_core::snapshot::{Cells, Snapshot, SnapshotError, VisualizationSettings};
+use ca_core::settings::VisualizationSettings;
+use ca_core::snapshot::{Cells, Snapshot, SnapshotError};
 use ca_core::{BoundaryMode, GridDimensions};
 use proptest::prelude::*;
 
