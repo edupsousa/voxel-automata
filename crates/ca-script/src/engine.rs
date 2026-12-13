@@ -206,7 +206,8 @@ pub fn compile_rule(source: &str) -> Result<CompiledRule, ScriptDiagnostic> {
     // Dry-run the hooks on an empty grid: errors here mean the rule is invalid, and the
     // resulting globals are what the quiescence probe sees.
     let view = empty_view();
-    let globals = run_hooks(&rule, &view, true, &Globals::default()).map_err(|e| e.diagnostic)?;
+    let globals = run_hooks(&rule, &view, true, &Globals::default(), [0.0, 1.0, 0.0])
+        .map_err(|e| e.diagnostic)?;
     let probe =
         probe_quiescence(&rule.ast, &rule.consts, Arc::new(globals), 0).map_err(|mut d| {
             // A top-level `let` is scratch space, so a function cannot see it. Say what to do.
@@ -302,11 +303,26 @@ pub struct RuleState {
     rule_id: u64,
     next_generation: u64,
     globals: Arc<Globals>,
+    /// Which way the viewer's screen-up points, in grid axes; survives rebuilds.
+    view_up: Option<[f64; 3]>,
 }
 
 impl RuleState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets the unit vector `g.view_up()` reports to `tick` (default: +Y). Non-finite or zero
+    /// vectors are ignored; others are normalized.
+    pub fn set_view_up(&mut self, up: [f64; 3]) {
+        let len = up.iter().map(|c| c * c).sum::<f64>().sqrt();
+        if len.is_finite() && len > 1e-9 {
+            self.view_up = Some(up.map(|c| c / len));
+        }
+    }
+
+    fn view_up(&self) -> [f64; 3] {
+        self.view_up.unwrap_or([0.0, 1.0, 0.0])
     }
 
     /// The current globals, for display.
@@ -325,12 +341,18 @@ fn run_hooks(
     view: &Arc<GridView>,
     run_init: bool,
     globals: &Globals,
+    view_up: [f64; 3],
 ) -> Result<Globals, ScriptExecutionError> {
     if !(rule.has_init && run_init) && !rule.has_tick {
         return Ok(globals.clone());
     }
     let engine = build_engine(Arc::clone(view), None, &rule.consts);
-    let handle = TickHandle::new(globals.clone(), Arc::clone(view), view.generation());
+    let handle = TickHandle::new(
+        globals.clone(),
+        Arc::clone(view),
+        view.generation(),
+        view_up,
+    );
     let hooks = [
         (rule.has_init && run_init, INIT_HOOK, ErrorSite::Init),
         (rule.has_tick, TICK_HOOK, ErrorSite::Tick),
@@ -378,7 +400,13 @@ pub fn step_simulation(
         sim.shared_current(),
         generation,
     ));
-    let globals = Arc::new(run_hooks(rule, &hook_view, !fresh, &start)?);
+    let globals = Arc::new(run_hooks(
+        rule,
+        &hook_view,
+        !fresh,
+        &start,
+        state.view_up(),
+    )?);
     drop(hook_view);
 
     let view = Arc::new(
@@ -417,6 +445,7 @@ pub fn step_simulation(
             rule_id: rule.id,
             next_generation: sim.generation(),
             globals,
+            view_up: state.view_up,
         };
     }
     result

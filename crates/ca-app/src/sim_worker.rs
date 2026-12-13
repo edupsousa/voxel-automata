@@ -28,6 +28,8 @@ pub enum Command {
         state: u8,
     },
     SetRule(Arc<CompiledRule>),
+    /// Where the viewer's screen-up points in grid axes; rules read it as `g.view_up()`.
+    SetViewUp([f32; 3]),
     SetBoundary(BoundaryMode<u8>),
     /// New all-dead lattice.
     Resize(GridDimensions),
@@ -237,6 +239,7 @@ impl Worker {
                 self.load_cells(cells);
             }
             Command::SetRule(rule) => self.rule = Some(rule),
+            Command::SetViewUp(up) => self.rule_state.set_view_up(up.map(f64::from)),
             Command::SetBoundary(b) => {
                 self.sim.set_boundary(b);
                 self.publish(0.0);

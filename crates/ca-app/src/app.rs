@@ -103,6 +103,8 @@ struct State {
     /// Slice bounds from a loaded configuration, applied once its lattice size takes effect.
     pending_clip: Option<ClipBounds>,
     last_step_ms: f64,
+    /// Last screen-up direction sent to the worker.
+    last_view_up: [f32; 3],
     pointer: Pointer,
     file_tx: Sender<FileEvent>,
     file_rx: Receiver<FileEvent>,
@@ -202,6 +204,7 @@ impl State {
             keep_camera_on_resize: false,
             pending_clip: None,
             last_step_ms: 0.0,
+            last_view_up: [0.0, 1.0, 0.0],
             pointer: Pointer::default(),
             file_tx,
             file_rx,
@@ -557,6 +560,15 @@ impl State {
         self.model = model;
         for a in actions {
             self.perform(a);
+        }
+        let up = self.camera.up().to_array();
+        if up
+            .iter()
+            .zip(self.last_view_up)
+            .any(|(a, b)| (a - b).abs() > 1e-3)
+        {
+            self.last_view_up = up;
+            self.worker.send(Command::SetViewUp(up));
         }
         self.renderer
             .set_show_bounding_box(self.model.show_bounding_box);

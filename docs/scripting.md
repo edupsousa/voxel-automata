@@ -281,8 +281,12 @@ fn step(ctx) {
 | `g.get(name)` | int or float | Reads a global; an unknown name is an error. |
 | `g.generation()` | int | The generation about to be computed, from 0. |
 | `g.count(state)` | int | How many cells in the whole grid hold `state`. Use it for feedback, such as "stop raining once enough water has collected". |
+| `g.view_up()` | array of 3 floats | Which way points to the top of the viewer's screen, as a unit vector in grid axes `[x, y, z]`. A rule can use it to make "down" follow the camera, as in the snow globe sample. It is `[0.0, 1.0, 0.0]` when nobody is watching, such as in tests. Only `tick` can read it. |
 | `g.random()` `g.chance(p)` `g.random_int(n)` | | The same as the [cell versions](#randomness), reproducible from the generation number. |
 
+- `g.view_up()` makes a run depend on the viewer: the same seed gives a different result if you
+  move the camera. The camera cannot roll, so the vector tilts away from `+Y` as you orbit up or
+  down, and it never points below the horizon.
 - The cells see the values `tick` left, all at once. `ctx.global(name)` cannot set anything.
 - Globals are numbers only, at most 32 of them, with names up to 64 bytes long.
 - `init` and `tick` have the same 5000-operation budget as a cell, and can use constants and

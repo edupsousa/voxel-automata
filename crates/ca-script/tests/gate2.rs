@@ -615,3 +615,26 @@ fn empty_region_skip_is_rechecked_when_a_rule_depends_on_time() {
         }
     }
 }
+
+#[test]
+fn tick_reads_the_view_up_direction() {
+    // Down is the axis opposite the viewer's up; cells read it through a global.
+    let script = "fn tick(g) { let u = g.view_up(); g.set(\"ux\", if u[0] > 0.5 { 1 } else { 0 }); g.set(\"uy\", if u[1] > 0.5 { 1 } else { 0 }); }\n\
+                  fn step(ctx) { ctx.global(\"ux\") * 2 + ctx.global(\"uy\") }";
+    let rule = compile_rule(script).unwrap();
+    let mut sim = Simulation::new(dims(2, 1, 1), BoundaryMode::Toroidal).unwrap();
+    let mut state = RuleState::new();
+    // The default is +Y.
+    step_simulation(&mut sim, &rule, &mut state).unwrap();
+    assert_eq!(sim.current(), &[1, 1]);
+    // Set it to +X; the vector is normalized, and the setting survives the next step.
+    state.set_view_up([4.0, 0.0, 0.0]);
+    step_simulation(&mut sim, &rule, &mut state).unwrap();
+    step_simulation(&mut sim, &rule, &mut state).unwrap();
+    assert_eq!(sim.current(), &[2, 2]);
+    // Nonsense is ignored.
+    state.set_view_up([0.0, 0.0, 0.0]);
+    state.set_view_up([f64::NAN, 0.0, 0.0]);
+    step_simulation(&mut sim, &rule, &mut state).unwrap();
+    assert_eq!(sim.current(), &[2, 2]);
+}

@@ -64,6 +64,13 @@ impl Camera {
         self.target + self.distance * Vec3::new(cp * sy, sp, cp * cy)
     }
 
+    /// World-space direction of screen-up (unit length).
+    pub fn up(&self) -> Vec3 {
+        let forward = (self.target - self.eye()).normalize_or_zero();
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        right.cross(forward)
+    }
+
     pub fn view(&self) -> Mat4 {
         look_at_mat4(self.eye(), self.target, Vec3::Y)
     }
@@ -160,6 +167,20 @@ mod tests {
         assert!((e.x - e.z).abs() < 1e-4 && e.x > 0.0 && e.y > 0.0);
         // True isometric: the eye direction makes equal angles with all three axes.
         assert!((e.x - e.y).abs() < 1e-3);
+    }
+
+    #[test]
+    fn up_follows_the_pitch() {
+        let mut c = Camera::default();
+        c.apply_preset(ViewPreset::Front);
+        assert!(close(c.up(), Vec3::Y));
+        c.pitch = PITCH_LIMIT;
+        c.yaw = 0.0;
+        let up = c.up();
+        assert!(
+            up.y < 0.05 && up.z < -0.99,
+            "top view points up the screen toward -Z: {up}"
+        );
     }
 
     #[test]

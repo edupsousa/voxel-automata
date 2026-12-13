@@ -388,6 +388,7 @@ pub struct TickHandle {
     inner: Arc<Mutex<TickInner>>,
     view: Arc<GridView>,
     generation: u64,
+    view_up: [f64; 3],
 }
 
 struct TickInner {
@@ -396,11 +397,12 @@ struct TickInner {
 }
 
 impl TickHandle {
-    pub fn new(globals: Globals, view: Arc<GridView>, generation: u64) -> Self {
+    pub fn new(globals: Globals, view: Arc<GridView>, generation: u64, view_up: [f64; 3]) -> Self {
         Self {
             inner: Arc::new(Mutex::new(TickInner { globals, draws: 0 })),
             view,
             generation,
+            view_up,
         }
     }
 
@@ -479,6 +481,9 @@ pub fn register_globals_api(
         } else {
             ((g.view.tick_random(&mut inner.draws) * n as f64) as i64).min(n - 1)
         }
+    });
+    engine.register_fn("view_up", |g: &mut TickHandle| -> rhai::Array {
+        g.view_up.iter().map(|&c| Dynamic::from_float(c)).collect()
     });
     engine.register_fn("count", |g: &mut TickHandle, state: i64| {
         g.view.count_all(state)
