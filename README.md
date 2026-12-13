@@ -28,9 +28,14 @@ live cell as a voxel. It runs on Linux and Windows.
 Get the latest build from the [Releases page](https://github.com/edupsousa/voxel-automata/releases).
 Each archive holds the app, the samples, the README and the license.
 
-- **Windows:** unzip and run `voxel-automata.exe`.
+- **Windows:** unzip and run `voxel-automata.exe`. The app is not code-signed, so Windows
+  SmartScreen may show "Windows protected your PC" or "Unknown publisher". Click **More info**,
+  then **Run anyway**. To check the file first, compare its hash with `SHA256SUMS`.
 - **Linux:** `tar xzf` the archive and run `./voxel-automata`. You need a Vulkan driver
   (or Mesa's software one) and Wayland or X11 on the system.
+
+Every release has a `SHA256SUMS` file. To verify a download, run `sha256sum -c --ignore-missing SHA256SUMS`
+on Linux, or `Get-FileHash <file>` in PowerShell and compare the value.
 
 ## Quick start
 
