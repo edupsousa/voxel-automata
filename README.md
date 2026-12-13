@@ -111,7 +111,7 @@ the app with `--config`.
 | Other 2D models | Brian's Brain, Wireworld, cyclic spirals, forest fire, epidemic (SIRS) |
 | 3D Life | rules 5766 and 4555 |
 | 3D Generations | crystal growth, clouds, pyroclastic, amoeba |
-| 3D natural models | rain, cloud formation, flood |
+| 3D natural models | rain, cloud formation, flood, snow globe (tilts with the camera) |
 | Traffic | multi-lane highway (Nagel-Schreckenberg), grid traffic (Biham-Middleton-Levine) |
 
 The samples are generated from code. To rebuild them, run

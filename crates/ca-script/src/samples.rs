@@ -553,6 +553,159 @@ fn bml_cells(d: GridDimensions, density: f64) -> Vec<u8> {
     cells
 }
 
+/// A snow globe whose "down" follows the viewer's screen-up (`g.view_up()`).
+const SNOW_GLOBE: &str = r#"// Snow globe. 1 glass, 2 base, 3 snow, 4 ground, 5 trunk, 6 pine, 7 wall, 8 roof.
+// "Down" is whatever points away from the top of your screen: tilt the camera and the snow
+// follows, as if you had turned the globe in your hands.
+//
+// Flakes use the pull pattern. Each one picks a move for this step (fall, fall and drift, or just
+// drift) from a random number every cell can compute for it. A flake leaves only when its target
+// is free and it wins against the other flakes aiming at the same cell, and the target pulls it
+// in by running the same check.
+
+const P_FALL = 0.55;   // chance per step that a flake falls straight down
+const P_DIAG = 0.2;    // ... falls and drifts sideways
+const P_DRIFT = 0.1;   // ... only drifts sideways (the rest hang in the water)
+const SWITCH = 0.15;   // how much another axis must lead before "down" changes axis
+
+fn set_vec(g, name, axis, sign) {
+    g.set(name + "x", if axis == 0 { sign } else { 0 });
+    g.set(name + "y", if axis == 1 { sign } else { 0 });
+    g.set(name + "z", if axis == 2 { sign } else { 0 });
+}
+
+fn init(g) {
+    set_vec(g, "g", 1, -1);   // down
+    set_vec(g, "l", 0, 1);    // this step's sideways drift
+}
+
+fn tick(g) {
+    let u = g.view_up();
+    // Stay on the current axis unless another one clearly leads, so a camera resting between two
+    // axes does not make the snow flicker back and forth.
+    let cur = if g.get("gx") != 0 { 0 } else if g.get("gy") != 0 { 1 } else { 2 };
+    let best = 0;
+    if u[1].abs() > u[best].abs() { best = 1; }
+    if u[2].abs() > u[best].abs() { best = 2; }
+    let axis = if u[best].abs() > u[cur].abs() + SWITCH { best } else { cur };
+    set_vec(g, "g", axis, if u[axis] > 0.0 { -1 } else { 1 });
+
+    // Sideways drift: one of the four directions across gravity, the same for every flake.
+    let pick = g.random_int(4);
+    let across = if pick < 2 { (axis + 1) % 3 } else { (axis + 2) % 3 };
+    set_vec(g, "l", across, if pick % 2 == 0 { 1 } else { -1 });
+}
+
+// Move k of a flake: 0 straight down, 1 down and sideways, 2 sideways.
+fn mvec(k, g, l) {
+    if k == 0 { g } else if k == 1 { [g[0] + l[0], g[1] + l[1], g[2] + l[2]] } else { l }
+}
+
+// The move the flake at this offset chose, or -1 if it stays put.
+fn move_at(ctx, ox, oy, oz) {
+    let r = ctx.random_at(ox, oy, oz);
+    if r < P_FALL { 0 } else if r < P_FALL + P_DIAG { 1 } else if r < P_FALL + P_DIAG + P_DRIFT { 2 } else { -1 }
+}
+
+// Which move wins the cell at offset t, or -1 if no flake gets it (the cell must be empty).
+fn winner(ctx, t, g, l) {
+    for k in 0..3 {
+        let m = mvec(k, g, l);
+        let ox = t[0] - m[0];
+        let oy = t[1] - m[1];
+        let oz = t[2] - m[2];
+        if ctx.neighbor(ox, oy, oz) == 3 && move_at(ctx, ox, oy, oz) == k { return k; }
+    }
+    -1
+}
+
+fn step(ctx) {
+    let s = ctx.state();
+    if s != 0 && s != 3 { return s; }
+    // An empty cell with no flake next to it cannot pull one in. (A flake must always run: its
+    // target may be pulling it even when nothing else is around.)
+    if s == 0 && ctx.count_moore(3) == 0 { return 0; }
+    let g = [ctx.global("gx"), ctx.global("gy"), ctx.global("gz")];
+    let l = [ctx.global("lx"), ctx.global("ly"), ctx.global("lz")];
+    if s == 0 {
+        return if winner(ctx, [0, 0, 0], g, l) >= 0 { 3 } else { 0 };
+    }
+    let k = move_at(ctx, 0, 0, 0);
+    if k < 0 { return 3; }
+    let m = mvec(k, g, l);
+    if ctx.neighbor(m[0], m[1], m[2]) != 0 { return 3; }
+    if winner(ctx, m, g, l) == k { 0 } else { 3 }
+}
+"#;
+
+fn globe_cells(d: GridDimensions) -> Vec<u8> {
+    let mut cells = vec![0u8; d.total_cells()];
+    let (cx, cz) = (20.0f32, 20.0f32);
+    let (cy, radius) = (28.0f32, 19.0f32);
+    let dist = |x: usize, y: usize, z: usize| {
+        ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2) + (z as f32 - cz).powi(2)).sqrt()
+    };
+    let ground = 14;
+    for z in 0..d.depth {
+        for y in 0..d.height {
+            for x in 0..d.width {
+                let i = d.linear_index(x, y, z);
+                let r = dist(x, y, z);
+                let flat = ((x as f32 - cx).powi(2) + (z as f32 - cz).powi(2)).sqrt();
+                cells[i] = if (radius - 2.0..radius).contains(&r) {
+                    1
+                } else if y <= 8 && flat < 15.0 {
+                    2
+                } else if r < radius - 2.0 && y <= ground {
+                    4
+                } else {
+                    0
+                };
+            }
+        }
+    }
+    // A pine and a small house on the ground.
+    for y in 1..=3 {
+        cells[d.linear_index(20, ground + y, 14)] = 5;
+    }
+    for (layer, half) in [4i32, 3, 2, 1, 0].into_iter().enumerate() {
+        for dz in -half..=half {
+            for dx in -half..=half {
+                let (x, z) = ((20 + dx) as usize, (14 + dz) as usize);
+                cells[d.linear_index(x, ground + 3 + layer, z)] = 6;
+            }
+        }
+    }
+    for y in 1..=4 {
+        for z in 21..=25 {
+            for x in 24..=28 {
+                cells[d.linear_index(x, ground + y, z)] = 7;
+            }
+        }
+    }
+    for z in 20..=26 {
+        for x in 23..=29 {
+            cells[d.linear_index(x, ground + 5, z)] = 8;
+        }
+    }
+    // Snow, thrown in as if the globe had just been shaken.
+    for z in 0..d.depth {
+        for y in 0..d.height {
+            for x in 0..d.width {
+                let i = d.linear_index(x, y, z);
+                if cells[i] != 0 || dist(x, y, z) >= radius - 3.0 {
+                    continue;
+                }
+                let r = (mix(i as u64 ^ 0x5A0E) >> 11) as f64 / (1u64 << 53) as f64;
+                if r < 0.07 {
+                    cells[i] = 3;
+                }
+            }
+        }
+    }
+    cells
+}
+
 /// 3D flood fill over terrain: 0 air, 1 water, 2 rock. Water spreads sideways along supported
 /// cells and pours downward, so a source floods basins from the bottom up.
 const FLOOD: &str = "// Flooding: 0 air, 1 water, 2 rock. Water spreads sideways over rock or water and falls\n\
@@ -1092,6 +1245,30 @@ pub fn all() -> Vec<Sample> {
             front: false,
         })),
     });
+    let dg = dims(41, 48, 41);
+    out.push(Sample {
+        file_name: "snow_globe.caconf",
+        title: "Snow globe",
+        description: "Snow swirls inside a glass globe around a pine and a small house. The snow falls toward the bottom of your screen, so orbit the camera up and down to tilt the globe and watch it slide the other way. Tilting all the way to a top view pours it toward the side.",
+        config: config(Spec {
+            dims: dg,
+            boundary: BoundaryMode::Bounded { border_state: 1 },
+            script: SNOW_GLOBE.to_string(),
+            cells: globe_cells(dg),
+            palette: PaletteSettings::Discrete(vec![
+                (1, [0.7, 0.85, 1.0, 0.18]),
+                (2, [0.42, 0.27, 0.16, 1.0]),
+                (3, [1.0, 1.0, 1.0, 1.0]),
+                (4, [0.82, 0.88, 0.95, 1.0]),
+                (5, [0.4, 0.27, 0.15, 1.0]),
+                (6, [0.1, 0.45, 0.22, 1.0]),
+                (7, [0.75, 0.25, 0.2, 1.0]),
+                (8, [0.3, 0.2, 0.18, 1.0]),
+            ]),
+            tps: 20.0,
+            front: true,
+        }),
+    });
     let df = dims(64, 40, 64);
     out.push(Sample {
         file_name: "flood_terrain.caconf",
@@ -1288,6 +1465,47 @@ mod tests {
         for _ in 0..100 {
             step_simulation(&mut sim, &rule, &mut state).unwrap();
             assert_eq!((count(&sim, 1, 1), count(&sim, 2, 2)), (red, blue));
+        }
+    }
+
+    #[test]
+    fn snow_follows_the_view_up_direction() {
+        let s = all()
+            .into_iter()
+            .find(|s| s.file_name == "snow_globe.caconf")
+            .unwrap();
+        let c = &s.config;
+        let rule = compile_rule(&c.rule_script).unwrap();
+        let mean = |sim: &Simulation, axis: usize| {
+            let d = c.dims;
+            let (mut sum, mut n) = (0.0, 0.0);
+            for z in 0..d.depth {
+                for y in 0..d.height {
+                    for x in 0..d.width {
+                        if sim.current()[d.linear_index(x, y, z)] == 3 {
+                            sum += [x, y, z][axis] as f64;
+                            n += 1.0;
+                        }
+                    }
+                }
+            }
+            (sum / n, n as usize)
+        };
+        for (up, axis, sign) in [([0.0, 1.0, 0.0], 1, -1.0), ([1.0, 0.1, 0.0], 0, -1.0)] {
+            let mut sim =
+                Simulation::from_cells(c.dims, c.boundary, c.initial_cells.clone()).unwrap();
+            let mut state = RuleState::new();
+            state.set_view_up(up);
+            let (start, count) = mean(&sim, axis);
+            for _ in 0..80 {
+                step_simulation(&mut sim, &rule, &mut state).unwrap();
+            }
+            let (end, now) = mean(&sim, axis);
+            assert_eq!(now, count, "flakes are conserved");
+            assert!(
+                (end - start) * sign > 2.0,
+                "axis {axis}: mean moved from {start:.1} to {end:.1}"
+            );
         }
     }
 }
