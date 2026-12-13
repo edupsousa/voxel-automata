@@ -1,0 +1,56 @@
+# Changelog
+
+All notable changes to this project are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/) (before 1.0, a minor bump may break things).
+
+## [0.2.0] - 2026-12-13
+
+### Added
+
+- Scripting: top-level `const` values, computed once when the rule compiles.
+- Scripting: `init(g)` and `tick(g)` hooks that keep named numeric globals between generations.
+  Cells read them with `ctx.global(name)`. `g` can also use `count`, `random`, `chance`,
+  `random_int` and `generation`.
+- Scripting: `g.view_up()` gives `tick` the direction of the top of the viewer's screen.
+- Scripting: `ctx.generation()`, `ctx.random_at(dx, dy, dz)` and `ctx.distance_to(...)`.
+- Samples: multi-lane highway traffic (Nagel-Schreckenberg with lane changes), grid traffic
+  (Biham-Middleton-Levine) and a snow globe whose "down" follows the camera.
+- Rain sample: soil moisture, absorption and downhill water flow, plus storms and a wind that
+  shifts over time.
+- The stats panel lists the current rule globals.
+- The camera can orbit past the poles, so a model can be turned upside down.
+- Bounding box edges are colored by axis: X red, Y green, Z blue.
+- Translucent voxels blend correctly from every side.
+- Documentation for the pull pattern, with traffic recipes.
+
+### Changed
+
+- Rules that read the generation or globals keep the empty-region speed-up.
+- Sample tunables are now top-level constants.
+- The Configuration panel moved to the top of the right sidebar.
+- Samples use a top view where it suits them, such as the traffic samples.
+
+### Removed
+
+- Snapshot save and load (`.casnap`, `--load` and `--save`). Use `.caconf` files, which keep
+  the rule, settings and initial state.
+
+## [0.1.1] - 2026-12-12
+
+### Added
+
+- `SHA256SUMS` published with each release, and a note that the Windows build is unsigned.
+
+### Changed
+
+- Removed the preset dropdown. The editor now shows whether the current rule is applied.
+
+## [0.1.0] - 2026-12-12
+
+First release: Rhai rule scripts, a parallel 3D cellular automata engine, a voxel renderer, and
+sample configurations.
+
+[0.2.0]: https://github.com/edupsousa/voxel-automata/compare/v0.1.1...v0.2.0
+[0.1.1]: https://github.com/edupsousa/voxel-automata/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/edupsousa/voxel-automata/releases/tag/v0.1.0
