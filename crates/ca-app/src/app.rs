@@ -526,6 +526,11 @@ impl State {
             instances: self.renderer.instance_count(),
             ghosts: self.renderer.ghost_count(),
             uploads: self.renderer.upload_count(),
+            globals: self
+                .frame
+                .as_ref()
+                .map(|f| Arc::clone(&f.globals))
+                .unwrap_or_default(),
         }
     }
 

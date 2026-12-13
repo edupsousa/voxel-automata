@@ -51,6 +51,8 @@ pub struct Frame {
     pub initial: Arc<Vec<u8>>,
     /// Duration of the most recent step, in milliseconds.
     pub step_ms: f64,
+    /// Rule globals (name, formatted value), in name order.
+    pub globals: Arc<Vec<(String, String)>>,
 }
 
 #[derive(Default)]
@@ -159,6 +161,13 @@ impl Worker {
             active: self.sim.count_active(),
             initial: Arc::clone(&self.initial),
             step_ms,
+            globals: Arc::new(
+                self.rule_state
+                    .globals()
+                    .iter()
+                    .map(|(name, v)| (name.to_string(), v.to_string()))
+                    .collect(),
+            ),
         };
         if let Ok(mut slot) = self.shared.latest.lock() {
             // Keep the last measured step time when a non-step event overwrites a frame.

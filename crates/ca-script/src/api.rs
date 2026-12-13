@@ -36,6 +36,15 @@ pub enum Num {
     Float(f64),
 }
 
+impl std::fmt::Display for Num {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Num::Int(i) => write!(f, "{i}"),
+            Num::Float(x) => write!(f, "{x:.4}"),
+        }
+    }
+}
+
 impl Num {
     pub fn as_f64(self) -> f64 {
         match self {

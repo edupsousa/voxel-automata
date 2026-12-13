@@ -185,6 +185,13 @@ pub fn active_state(ui: &mut Ui, metrics: &Metrics) {
         "{} instances, {} ghosts, {} GPU uploads",
         metrics.instances, metrics.ghosts, metrics.uploads
     ));
+    if !metrics.globals.is_empty() {
+        ui.separator();
+        ui.label("Rule globals");
+        for (name, value) in metrics.globals.iter() {
+            ui.label(format!("{name}: {value}"));
+        }
+    }
 }
 
 pub fn files(ui: &mut Ui, m: &mut UiModel, out: &mut Vec<Action>) {

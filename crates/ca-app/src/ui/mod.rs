@@ -17,7 +17,7 @@ use ca_script::engine::ScriptDiagnostic;
 use egui::{Panel, Rect};
 
 /// Live numbers shown in the HUD.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Metrics {
     pub generation: u64,
     pub active: usize,
@@ -28,6 +28,7 @@ pub struct Metrics {
     pub instances: u32,
     pub ghosts: u32,
     pub uploads: u64,
+    pub globals: std::sync::Arc<Vec<(String, String)>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
