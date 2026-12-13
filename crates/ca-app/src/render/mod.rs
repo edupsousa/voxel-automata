@@ -268,6 +268,8 @@ impl Renderer {
         };
         gpu.queue
             .write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&camera.uniform()));
+        self.voxels
+            .sort_translucent(&gpu.device, &gpu.queue, camera.eye().to_array());
 
         let view = frame
             .texture
@@ -312,6 +314,7 @@ impl Renderer {
             );
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
             self.voxels.draw(&mut pass);
+            self.voxels.draw_translucent(&mut pass);
             if self.show_ghosts {
                 self.voxels.draw_ghosts(&mut pass);
             }

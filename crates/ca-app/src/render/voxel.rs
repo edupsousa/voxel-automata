@@ -230,9 +230,17 @@ pub struct VoxelPipeline {
     vertex_buf: wgpu::Buffer,
     index_buf: wgpu::Buffer,
     main: InstanceBuffer,
+    /// Voxels with alpha below 1, drawn after the opaque ones and sorted far to near.
+    translucent: InstanceBuffer,
+    translucent_cpu: Vec<VoxelInstance>,
+    /// Eye position the translucent buffer is sorted for; `None` when it needs a re-sort.
+    sorted_for: Option<[f32; 3]>,
     ghosts: InstanceBuffer,
     uploads: u64,
 }
+
+/// Colors at or above this alpha count as opaque.
+const OPAQUE_ALPHA: f32 = 0.999;
 
 impl VoxelPipeline {
     pub fn new(
@@ -317,6 +325,9 @@ impl VoxelPipeline {
             vertex_buf,
             index_buf,
             main: InstanceBuffer::new(device, "voxel instances"),
+            translucent: InstanceBuffer::new(device, "translucent instances"),
+            translucent_cpu: Vec::new(),
+            sorted_for: None,
             ghosts: InstanceBuffer::new(device, "ghost instances"),
             uploads: 0,
         }
@@ -330,10 +341,39 @@ impl VoxelPipeline {
         instances: &[VoxelInstance],
         ghosts: &[VoxelInstance],
     ) {
-        self.main
-            .upload(device, queue, "voxel instances", instances);
+        let (solid, glass): (Vec<VoxelInstance>, Vec<VoxelInstance>) =
+            instances.iter().partition(|i| i.color[3] >= OPAQUE_ALPHA);
+        self.main.upload(device, queue, "voxel instances", &solid);
+        self.translucent_cpu = glass;
+        self.sorted_for = None;
         self.ghosts.upload(device, queue, "ghost instances", ghosts);
         self.uploads += 1;
+    }
+
+    /// Orders the translucent voxels far to near for `eye`, so blending composes correctly
+    /// from any side. Cheap when nothing moved.
+    pub fn sort_translucent(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, eye: [f32; 3]) {
+        if self.translucent_cpu.is_empty() {
+            self.translucent.count = 0;
+            return;
+        }
+        if self.sorted_for == Some(eye) {
+            return;
+        }
+        let dist = |i: &VoxelInstance| {
+            (0..3)
+                .map(|a| (i.position[a] - eye[a]).powi(2))
+                .sum::<f32>()
+        };
+        self.translucent_cpu
+            .par_sort_unstable_by(|a, b| dist(b).total_cmp(&dist(a)));
+        self.translucent.upload(
+            device,
+            queue,
+            "translucent instances",
+            &self.translucent_cpu,
+        );
+        self.sorted_for = Some(eye);
     }
 
     pub fn upload_count(&self) -> u64 {
@@ -341,7 +381,7 @@ impl VoxelPipeline {
     }
 
     pub fn instance_count(&self) -> u32 {
-        self.main.count
+        self.main.count + self.translucent.count
     }
 
     pub fn ghost_count(&self) -> u32 {
@@ -366,6 +406,12 @@ impl VoxelPipeline {
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.draw_set(pass, &self.opaque, &self.main);
+    }
+
+    /// Draws the translucent voxels; call after [`Self::draw`] and [`Self::sort_translucent`].
+    pub fn draw_translucent(&self, pass: &mut wgpu::RenderPass<'_>) {
+        // Like the ghosts: depth-tested against the solid scene but never occluding.
+        self.draw_set(pass, &self.ghost, &self.translucent);
     }
 
     pub fn draw_ghosts(&self, pass: &mut wgpu::RenderPass<'_>) {
