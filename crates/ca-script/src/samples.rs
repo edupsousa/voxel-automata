@@ -715,18 +715,87 @@ fn globe_cells(d: GridDimensions) -> Vec<u8> {
     cells
 }
 
-/// 3D flood fill over terrain: 0 air, 1 water, 2 rock. Water spreads sideways along supported
-/// cells and pours downward, so a source floods basins from the bottom up.
-const FLOOD: &str = "// Flooding: 0 air, 1 water, 2 rock. Water spreads sideways over rock or water and falls\n\
-// into open air below it, filling valleys from the bottom up. (Y is up.)\n\
-fn step(ctx) {\n    let s = ctx.state();\n    if s != 0 { return s; }\n    \
-if ctx.neighbor(0, 1, 0) == 1 { return 1; }\n    let below = ctx.neighbor(0, -1, 0);\n    \
-if below == 0 { return 0; }\n    \
-if ctx.neighbor(1, 0, 0) == 1 || ctx.neighbor(-1, 0, 0) == 1 || ctx.neighbor(0, 0, 1) == 1 || ctx.neighbor(0, 0, -1) == 1 { 1 } else { 0 }\n}\n";
+/// 3D flood over terrain: 0 air, 1 water, 2 rock, 3 spring. Water is conserved: it falls, slides
+/// down slopes and levels out sideways, using the pull pattern so no drop is lost or duplicated.
+const FLOOD: &str = r#"// Flooding. 0 air, 1 water, 2 rock, 3 spring (an endless source). Y is up.
+//
+// Water is conserved and uses the pull pattern: each drop picks one move for this step from a
+// random number every cell can compute for it. A drop leaves only if it wins its target against
+// the other drops aiming at the same cell, and the target pulls it in by running the same check.
 
-/// Rolling rock terrain (height from layered sines) with a water source column on one side.
+const REACH = 3;        // how far a drop looks along the surface for a lower place to flow to
+const P_SPRING = 0.5;   // chance per step that a spring pushes water into a free cell next to it
+
+fn dx(d) { if d == 0 { 1 } else if d == 1 { -1 } else { 0 } }
+fn dz(d) { if d == 2 { 1 } else if d == 3 { -1 } else { 0 } }
+
+// Move k: 0 straight down, 1..4 down and across, 5..8 across (direction (k - 1) % 4).
+fn mvec(k) {
+    if k == 0 { return [0, -1, 0]; }
+    let d = (k - 1) % 4;
+    [dx(d), if k < 5 { -1 } else { 0 }, dz(d)]
+}
+
+// The move the drop at this offset chose, or -1 if it stays. It falls when it can, then slides
+// down a step, then flows across the surface only if there is a lower place within REACH.
+// Flat water has none of these, so a pool at rest stays at rest.
+fn pick(ctx, ox, oy, oz) {
+    if ctx.neighbor(ox, oy - 1, oz) == 0 { return 0; }
+    let start = (ctx.random_at(ox, oy, oz) * 4.0).to_int();
+    for j in 0..4 {
+        let d = (start + j) % 4;
+        if ctx.neighbor(ox + dx(d), oy, oz + dz(d)) == 0
+            && ctx.neighbor(ox + dx(d), oy - 1, oz + dz(d)) == 0 { return 1 + d; }
+    }
+    for j in 0..4 {
+        let d = (start + j) % 4;
+        let ax = dx(d);
+        let az = dz(d);
+        if ctx.neighbor(ox + ax, oy, oz + az) != 0 || ctx.neighbor(ox + ax, oy - 1, oz + az) == 0 { continue; }
+        for k in 2..=REACH {
+            if ctx.neighbor(ox + ax * k, oy, oz + az * k) != 0 { break; }
+            if ctx.neighbor(ox + ax * k, oy - 1, oz + az * k) == 0 { return 5 + d; }
+        }
+    }
+    -1
+}
+
+// Which move wins the empty cell at this offset, or -1 if no drop gets it.
+fn winner(ctx, tx, ty, tz) {
+    for k in 0..9 {
+        let m = mvec(k);
+        let ox = tx - m[0];
+        let oy = ty - m[1];
+        let oz = tz - m[2];
+        if ctx.neighbor(ox, oy, oz) == 1 && pick(ctx, ox, oy, oz) == k { return k; }
+    }
+    -1
+}
+
+fn next_to_spring(ctx) {
+    ctx.neighbor(0, 1, 0) == 3 || ctx.neighbor(1, 0, 0) == 3 || ctx.neighbor(-1, 0, 0) == 3
+        || ctx.neighbor(0, 0, 1) == 3 || ctx.neighbor(0, 0, -1) == 3
+}
+
+fn step(ctx) {
+    let s = ctx.state();
+    if s >= 2 { return s; }
+    if s == 0 {
+        if next_to_spring(ctx) && ctx.random_at(0, 0, 0) < P_SPRING { return 1; }
+        if ctx.count_moore(1) == 0 { return 0; }
+        return if winner(ctx, 0, 0, 0) >= 0 { 1 } else { 0 };
+    }
+    let k = pick(ctx, 0, 0, 0);
+    if k < 0 { return 1; }
+    let m = mvec(k);
+    if winner(ctx, m[0], m[1], m[2]) == k { 0 } else { 1 }
+}
+"#;
+
+/// Rolling rock terrain (height from layered sines) with a spring on the high side.
 fn flood_cells(d: GridDimensions) -> Vec<u8> {
     let mut cells = vec![0u8; d.total_cells()];
+    let mut tops = vec![0usize; d.width * d.depth];
     for z in 0..d.depth {
         for x in 0..d.width {
             let (fx, fz) = (x as f32, z as f32);
@@ -734,23 +803,16 @@ fn flood_cells(d: GridDimensions) -> Vec<u8> {
                 + 7.0 * (fx * 0.21).sin() * (fz * 0.17).cos()
                 + 4.0 * (fx * 0.07 + fz * 0.09).sin();
             let top = (h.max(2.0) as usize).min(d.height - 2);
+            tops[z * d.width + x] = top;
             for y in 0..=top {
                 cells[d.linear_index(x, y, z)] = 2;
             }
         }
     }
-    // Water source: a block on the high side.
-    for z in 26..38 {
-        for y in 0..d.height {
-            for x in 2..5 {
-                let i = d.linear_index(x, y, z);
-                if cells[i] == 2 && y > 12 {
-                    continue;
-                }
-                if (14..=30).contains(&y) {
-                    cells[i] = 1;
-                }
-            }
+    // The spring: a small block resting on the terrain at the high side.
+    for z in 30..33 {
+        for x in 3..6 {
+            cells[d.linear_index(x, tops[z * d.width + x] + 1, z)] = 3;
         }
     }
     cells
@@ -1113,7 +1175,7 @@ pub fn all() -> Vec<Sample> {
     out.push(Sample {
         file_name: "clouds.caconf",
         title: "3D Clouds (S13-26/B13-14,17-19/2)",
-        description: "Large, billowing 3D blobs that merge and split.",
+        description: "A noisy cube smooths into rounded 3D blobs that settle into a stable shape.",
         config: config(Spec {
             dims: d3,
             boundary: BoundaryMode::Toroidal,
@@ -1149,7 +1211,7 @@ pub fn all() -> Vec<Sample> {
     out.push(Sample {
         file_name: "amoeba.caconf",
         title: "3D Amoeba (S9-26/B5-7,12-13,15/5)",
-        description: "Five-state rule producing a wobbling, amoeba-like mass.",
+        description: "Five-state rule: a small cube swells into a large amoeba-like mass, then stops changing.",
         config: config(Spec {
             dims: d3,
             boundary: BoundaryMode::Toroidal,
@@ -1282,7 +1344,7 @@ pub fn all() -> Vec<Sample> {
     out.push(Sample {
         file_name: "flood_terrain.caconf",
         title: "3D flood over terrain",
-        description: "Water from a raised source spreads across rolling rock and pools in the valleys. Use the Y slice to see the water depth.",
+        description: "A spring on the high side of rolling rock keeps pouring water. It runs downhill, fills the valleys from the bottom up and levels out. Use the Y slice to see the water depth.",
         config: config(Spec {
             dims: df,
             boundary: BoundaryMode::Bounded { border_state: 2 },
@@ -1291,12 +1353,155 @@ pub fn all() -> Vec<Sample> {
             palette: PaletteSettings::Discrete(vec![
                 (1, [0.2, 0.5, 1.0, 1.0]),
                 (2, [0.45, 0.38, 0.3, 1.0]),
+                (3, [0.6, 0.9, 1.0, 1.0]),
             ]),
-            tps: 12.0,
+            tps: 20.0,
             front: false,
         }),
     });
+    for sample in &mut out {
+        if let Some(notes) = notes_for(sample.file_name) {
+            sample.config.rule_script = format!("{notes}{}", sample.config.rule_script);
+        }
+    }
     out
+}
+
+/// Comment block shown at the top of a sample's script: what to expect and what to tweak.
+/// The samples with long headers of their own (rain, cloud formation, traffic, snow globe,
+/// flood) do not need one.
+fn notes_for(file_name: &str) -> Option<&'static str> {
+    Some(match file_name {
+        "life_gosper_glider_gun.caconf" => {
+            "// Expect: the gun on the left fires a new glider every 30 generations. The gliders stream\n\
+// away diagonally, so the number of live cells keeps climbing.\n\
+//\n\
+// Tweak: this is Conway's Life (B3/S23). Change the lists in step() to try other rules.\n\n"
+        }
+        "life_r_pentomino.caconf" => {
+            "// Expect: a tiny 5-cell shape (the R-pentomino) that grows chaotically for hundreds of\n\
+// generations, throwing off gliders, before it settles into still lifes and blinkers.\n\
+//\n\
+// Tweak: change the lists in step() to see the same shape under another rule.\n\n"
+        }
+        "life_soup.caconf" => {
+            "// Expect: random noise that quickly breaks up and settles into still lifes, blinkers and\n\
+// the odd glider. Activity dies down over a few hundred generations, never to zero.\n\
+//\n\
+// Tweak: the two lists in step() are the rule (B3/S23). Re-seed with the Seed controls to\n\
+// get a different soup, or change the density there.\n\n"
+        }
+        "highlife_soup.caconf" => {
+            "// Expect: like Life, but a dead cell with 6 neighbors is also born. That adds a small\n\
+// replicator that copies itself every 12 generations, so the soup stays busier.\n\
+//\n\
+// Tweak: the two lists in step() are the rule (B36/S23); removing 6 from the birth list\n\
+// gives back plain Life.\n\n"
+        }
+        "day_and_night.caconf" => {
+            "// Expect: dead and live cells follow the same rules, so the soup coarsens into large\n\
+// blobs of both with ragged, slowly moving edges. About a third of the cells stay alive.\n\
+//\n\
+// Tweak: the two lists in step() are the rule (B3678/S34678). Swapping live and dead\n\
+// cells gives the same picture, which is the point of this rule.\n\n"
+        }
+        "seeds_bloom.caconf" => {
+            "// Expect: every live cell dies on the next step, and any dead cell with exactly 2 live\n\
+// neighbors is born. A sparse start explodes outward in a chaotic, growing cloud.\n\
+//\n\
+// Tweak: the birth list in step() is the whole rule (B2). Adding 3 makes it grow much\n\
+// faster and saturate sooner.\n\n"
+        }
+        "maze_growth.caconf" => {
+            "// Expect: a few cells grow into winding corridors that fill the area like a maze. Growth\n\
+// slows, and after a few hundred generations the maze stops changing.\n\
+//\n\
+// Tweak: the two lists in step() are the rule (B3/S12345). Try a different start with the\n\
+// Seed controls: the maze is different every time.\n\n"
+        }
+        "brians_brain.caconf" => {
+            "// Expect: restless waves of firing and dying cells with small gliders that keep\n\
+// moving. It never settles, because a cell cannot stay on.\n\
+//\n\
+// Tweak: the 2 in step() is how many firing neighbors turn a cell on; changing it\n\
+// changes how dense and how lively the waves are.\n\n"
+        }
+        "wireworld_loop.caconf" => {
+            "// Expect: a ring of conductor with electrons (a head followed by a tail) circling it for\n\
+// ever. The cell count never changes.\n\
+//\n\
+// Tweak: the rule is fixed; the circuit is what matters. A conductor (state 3) becomes an\n\
+// electron head (state 1) when 1 or 2 heads are next to it: change that to change how\n\
+// signals travel.\n\n"
+        }
+        "cyclic_spirals.caconf" => {
+            "// Expect: random noise that organises into rotating spiral waves, which keep turning.\n\
+// A cell moves to the next state when 3 neighbors are already in it.\n\
+//\n\
+// Tweak: the two numbers in the script are the number of states and that threshold. With\n\
+// 6 or more states at a threshold of 3 the noise freezes and nothing moves; fewer states\n\
+// give bigger, faster spirals. If you change the number of states, also change the\n\
+// Color Mapper range so every state has a color.\n\n"
+        }
+        "forest_fire.caconf" => {
+            "// Expect: trees grow back, lightning starts fires, and fire sweeps through dense stands.\n\
+// The forest cycles between dense and burnt without ever settling.\n\
+//\n\
+// Tweak: P is how fast trees grow and F how often lightning strikes. Keep F much smaller\n\
+// than P. A larger F makes many small fires; a smaller F makes rare huge ones.\n\n"
+        }
+        "epidemic_sirs.caconf" => {
+            "// Expect: a small outbreak in the middle spreads as a ring, and waves of infection keep\n\
+// travelling as immunity wears off and the susceptible cells come back.\n\
+//\n\
+// Tweak: BETA is how infectious it is, GAMMA how fast people recover, XI how fast immunity\n\
+// wears off. A low BETA lets the outbreak die out; a high XI makes it endemic.\n\n"
+        }
+        "life3d_5766.caconf" => {
+            "// Expect: a random cube that collapses within a few generations into a small, mostly\n\
+// stable structure with a few oscillating parts.\n\
+//\n\
+// Tweak: the survive and birth lists in step() are the rule. In 3D a cell has 26 neighbors,\n\
+// so the numbers go up to 26. Small changes give very different results.\n\n"
+        }
+        "life3d_4555.caconf" => {
+            "// Expect: a random cube that collapses within a few generations into a small, mostly\n\
+// stable structure with a few oscillating parts.\n\
+//\n\
+// Tweak: the survive and birth lists in step() are the rule. In 3D a cell has 26 neighbors,\n\
+// so the numbers go up to 26. Small changes give very different results.\n\n"
+        }
+        "crystal_growth.caconf" => {
+            "// Expect: a single seed cell grows into a faceted crystal that spreads outward, then\n\
+// stops changing once it has filled its shape.\n\
+//\n\
+// Tweak: the survive and birth lists in step() are the rule. Only the 6 face neighbors\n\
+// count, which is what gives the crystal flat sides.\n\n"
+        }
+        "clouds.caconf" => {
+            "// Expect: a noisy cube of cells that quickly smooths into rounded blobs. They lose a bit of\n\
+// volume, then settle into a stable shape that barely changes.\n\
+//\n\
+// Tweak: the survive and birth lists in step() are the rule. A cell survives with 13 to 26\n\
+// of its 26 neighbors, so the blobs are dense. Lower the first survive number or add birth\n\
+// numbers to make them grow more; re-seed with a bigger or sparser cube to get more blobs.\n\n"
+        }
+        "pyroclastic.caconf" => {
+            "// Expect: an expanding, turbulent cloud. The bright front (state 1) moves outward and\n\
+// leaves cooling trails (states 2 to 9) behind it, which fade from yellow to dark red.\n\
+//\n\
+// Tweak: the survive and birth lists set how the front moves. The number of states (10)\n\
+// sets how long a trail lasts; change the 10 in the decay code and the Color Mapper range.\n\n"
+        }
+        "amoeba.caconf" => {
+            "// Expect: a small cube that swells into a large mass and fills most of the box, then stops\n\
+// changing. The five states are shades of the same mass as cells age.\n\
+//\n\
+// Tweak: the survive and birth lists in step() are the rule. Fewer birth numbers keep the\n\
+// mass smaller and more irregular.\n\n"
+        }
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -1545,5 +1750,46 @@ mod tests {
             moved * 100 < flakes,
             "{moved} cells changed in 10 steps with {flakes} flakes"
         );
+    }
+
+    #[test]
+    fn flood_conserves_water_and_comes_to_rest() {
+        let s = all()
+            .into_iter()
+            .find(|s| s.file_name == "flood_terrain.caconf")
+            .unwrap();
+        let c = &s.config;
+        let rule = compile_rule(&c.rule_script).unwrap();
+        let count = |cells: &[u8], v: u8| cells.iter().filter(|&&x| x == v).count();
+        // Run the spring: the water grows, never exceeds what the spring has emitted, and settles
+        // low in the valleys instead of hanging in the air.
+        let mut sim = Simulation::from_cells(c.dims, c.boundary, c.initial_cells.clone()).unwrap();
+        let mut state = RuleState::new();
+        for _ in 0..300 {
+            step_simulation(&mut sim, &rule, &mut state).unwrap();
+        }
+        assert!(count(sim.current(), 1) > 500, "the spring must flood");
+        // Without a spring a fixed amount of water is only moved around, never made or lost.
+        let mut cells = c.initial_cells.clone();
+        for v in &mut cells {
+            if *v == 3 {
+                *v = 1;
+            }
+        }
+        let water = count(&cells, 1);
+        let mut sim = Simulation::from_cells(c.dims, c.boundary, cells).unwrap();
+        let mut state = RuleState::new();
+        for _ in 0..400 {
+            step_simulation(&mut sim, &rule, &mut state).unwrap();
+        }
+        assert_eq!(count(sim.current(), 1), water);
+        let before = sim.current().to_vec();
+        step_simulation(&mut sim, &rule, &mut state).unwrap();
+        let moved = before
+            .iter()
+            .zip(sim.current())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(moved * 20 < water, "{moved} of {water} drops still moving");
     }
 }
