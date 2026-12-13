@@ -85,12 +85,12 @@ fn step(ctx) {
 
 | You want | Use |
 |---|---|
-| this cell's state, or its position | `state()`, `x()`, `y()`, `z()` |
-| one neighbor | `neighbor(dx, dy, dz)` |
+| this cell's state, position, or the step number | `state()`, `x()`, `y()`, `z()`, `generation()` |
+| one neighbor, or the distance to the next occupied cell | `neighbor(dx, dy, dz)`, `distance_to(dx, dy, dz, max)` |
 | neighbors with state `s`, or any non-zero | `count_moore(s)`, `count_moore_nonzero()` (26 in 3D) |
 | the six face neighbors | `count_von_neumann(s)` |
 | flat (2D) grids | `count_moore_2d(s)`, `count_moore_2d_nonzero()` (8 neighbors) |
-| randomness | `random()`, `chance(p)`, `random_int(n)` |
+| randomness | `random()`, `chance(p)`, `random_int(n)`, `random_at(dx,dy,dz)` |
 
 The full reference, with examples and recipes, is in **[docs/scripting.md](docs/scripting.md)**.
 

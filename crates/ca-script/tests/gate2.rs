@@ -353,3 +353,72 @@ fn random_rules_are_not_skipped_as_quiescent() {
     let rule = compile_rule("fn step(ctx) { if ctx.chance(0.5) { 1 } else { 0 } }").unwrap();
     assert!(!rule.is_quiescent());
 }
+
+fn run_once(script: &str, d: GridDimensions, mode: BoundaryMode<u8>, cells: Vec<u8>) -> Vec<u8> {
+    let rule = compile_rule(script).unwrap();
+    let mut sim = Simulation::from_cells(d, mode, cells).unwrap();
+    step_simulation(&mut sim, &rule).unwrap();
+    sim.current().to_vec()
+}
+
+#[test]
+fn far_neighbor_reads_disable_the_empty_region_skip() {
+    let near = compile_rule("fn step(ctx) { if ctx.neighbor(1, 0, 0) == 1 { 2 } else { 0 } }");
+    assert!(near.unwrap().is_quiescent());
+    let far = compile_rule("fn step(ctx) { if ctx.neighbor(-4, 0, 0) == 1 { 2 } else { 0 } }");
+    assert!(!far.unwrap().is_quiescent());
+    // A car three cells away reaches the empty cell even though no neighbor is alive.
+    let d = dims(8, 1, 1);
+    let mut cells = vec![0u8; 8];
+    cells[1] = 1;
+    let out = run_once(
+        "fn step(ctx) { if ctx.state() == 1 { 0 } else if ctx.neighbor(-3, 0, 0) == 1 { 1 } else { 0 } }",
+        d,
+        BoundaryMode::Toroidal,
+        cells,
+    );
+    assert_eq!(out[4], 1);
+}
+
+#[test]
+fn distance_to_scans_along_a_direction() {
+    let d = dims(10, 1, 1);
+    let mut cells = vec![0u8; 10];
+    cells[4] = 1;
+    // Each cell stores its distance to the next cell on its right within 5 (6 = none).
+    let out = run_once(
+        "fn step(ctx) { if ctx.state() == 1 { 9 } else { ctx.distance_to(1, 0, 0, 5) } }",
+        d,
+        BoundaryMode::Bounded { border_state: 0 },
+        cells.clone(),
+    );
+    assert_eq!(&out[..6], &[4, 3, 2, 1, 9, 6]);
+    // Starting from an offset: the scan from the cell two to the right.
+    let out = run_once(
+        "fn step(ctx) { if ctx.state() == 1 { 9 } else { ctx.distance_to(2, 0, 0, 1, 0, 0, 5) } }",
+        d,
+        BoundaryMode::Bounded { border_state: 0 },
+        cells,
+    );
+    assert_eq!(&out[..4], &[2, 1, 6, 6]);
+}
+
+#[test]
+fn random_at_agrees_between_cells_and_generation_counts() {
+    let d = dims(16, 1, 1);
+    // Every cell stores 1 when its right neighbor's random_at(0,..) equals its own random_at(1,..).
+    let out = run_once(
+        "fn step(ctx) { if ctx.random_at(1, 0, 0) == ctx.random_at(1, 0, 0) && ctx.random_at(0, 0, 0) != ctx.random_at(1, 0, 0) { 1 } else { 0 } }",
+        d,
+        BoundaryMode::Toroidal,
+        vec![0; 16],
+    );
+    assert!(out.iter().all(|&v| v == 1));
+    // generation() counts steps from 0.
+    let rule = compile_rule("fn step(ctx) { ctx.generation() % 7 }").unwrap();
+    let mut sim = Simulation::from_cells(d, BoundaryMode::Toroidal, vec![0; 16]).unwrap();
+    for g in 0..3u8 {
+        step_simulation(&mut sim, &rule).unwrap();
+        assert_eq!(sim.current()[0], g, "state written at generation {g}");
+    }
+}

@@ -66,7 +66,10 @@ All methods are called on `ctx`.
 |---|---|---|
 | `ctx.state()` | int | The cell's current state. |
 | `ctx.x()` `ctx.y()` `ctx.z()` | int | The cell's coordinates, from 0. **Y is up.** Using these turns off the [empty-region skip](#performance-notes). |
-| `ctx.neighbor(dx, dy, dz)` | int | State of the cell at offset `(dx, dy, dz)`. Offsets may be any size; out-of-range cells follow the [boundary mode](#boundaries). |
+| `ctx.generation()` | int | The step number, from 0. Handy for rules that alternate phases (`ctx.generation() % 2`). Turns off the [empty-region skip](#performance-notes). |
+| `ctx.neighbor(dx, dy, dz)` | int | State of the cell at offset `(dx, dy, dz)`. Offsets may be any size; out-of-range cells follow the [boundary mode](#boundaries). Reading further than 1 cell away turns off the [empty-region skip](#performance-notes). |
+| `ctx.distance_to(dx, dy, dz, max)` | int | Walks from the cell in direction `(dx, dy, dz)` and returns the number of steps (`1..=max`) to the first non-zero cell, or `max + 1` if there is none. Free cells ahead = result - 1. |
+| `ctx.distance_to(ox, oy, oz, dx, dy, dz, max)` | int | The same walk, started at offset `(ox, oy, oz)`, for example along a neighboring lane. |
 
 ```rhai
 // Falling sand: a grain moves down when the cell below is empty.
@@ -128,6 +131,7 @@ fn step(ctx) {
 | `ctx.random()` | float | Uniform in `[0, 1)`. |
 | `ctx.chance(p)` | bool | `true` with probability `p` (a float; `0.0` never, `1.0` always). |
 | `ctx.random_int(n)` | int | Uniform in `0..n`. Returns `0` when `n <= 0`. |
+| `ctx.random_at(dx, dy, dz)` | float | Uniform in `[0, 1)` that belongs to the cell at that offset, not to the caller. Every cell that asks about the same target in the same generation gets the same number, so a source and the cell it moves into can agree on a random choice without a handshake. `ctx.random_at(0, 0, 0)` is the cell's own value. Outside a bounded grid it returns `1.0`. |
 
 Randomness is **reproducible**. Each draw depends only on the generation number, the cell's
 position and how many draws that cell has already made this step. So Reset replays exactly the
@@ -235,7 +239,7 @@ Scripts run in a sandbox so a mistake cannot freeze the app.
 | Nested function calls | 8 | the step fails |
 | String length | 128 | error |
 | Array length | 64 | error |
-| Expression nesting | 16 inside a function | compile error "exceeds maximum complexity" |
+| Expression nesting | 32 inside a function | compile error "exceeds maximum complexity" |
 
 A runtime failure stops the simulation and names the cell, for example
 `rule failed at cell (3, 4, 5): ...`. The grid is left exactly as it was before the failing step.
@@ -248,7 +252,8 @@ arithmetic expression into several statements or small helper functions.
 - **Empty-region skip.** If the rule returns `0` for a cell with state `0` and no live
   neighbors, the engine skips empty regions entirely, which makes sparse patterns much faster.
   This is detected automatically when the script is compiled. It is switched off when the rule
-  reads `x()`, `y()` or `z()`, or uses any [random function](#randomness), because then an empty
+  reads `x()`, `y()` or `z()`, `generation()`, looks more than 1 cell away (`neighbor` with a
+  larger offset, or `distance_to` with `max` above 1), or uses any [random function](#randomness), because then an empty
   cell's result is no longer predictable.
 - Prefer the counters (`count_*`) over many `neighbor` calls: they are native and take a fast
   path for interior cells.
@@ -328,6 +333,17 @@ fn step(ctx) {
         if below == 0 { 0 } else if below == 3 || below == 4 { 4 } else { 2 }
     }
     else { s }
+}
+```
+
+### Cars on a ring road (1D, wraps in x)
+```rhai
+// 0 empty, 1 car. A car moves right when the cell ahead is free. The cell it moves into
+// pulls it in by looking one cell back, so both sides agree.
+fn step(ctx) {
+    if ctx.state() == 1 {
+        if ctx.distance_to(1, 0, 0, 1) == 1 { 0 } else { 1 }
+    } else if ctx.neighbor(-1, 0, 0) == 1 { 1 } else { 0 }
 }
 ```
 

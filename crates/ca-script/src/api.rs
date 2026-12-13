@@ -32,6 +32,7 @@ pub struct GridView {
     cells: Arc<Vec<u8>>,
     /// Mixed from the generation number, so every step draws a fresh, reproducible stream.
     rng_stream: u64,
+    generation: u64,
 }
 
 /// SplitMix64 finalizer.
@@ -65,6 +66,7 @@ impl GridView {
             boundary,
             cells,
             rng_stream: mix(generation ^ 0xA5A5_5A5A_1234_5678),
+            generation,
         }
     }
 
@@ -78,6 +80,46 @@ impl GridView {
         let h = mix(self.rng_stream ^ mix(cell) ^ u64::from(c.rng_draws).rotate_left(40));
         c.rng_draws = c.rng_draws.wrapping_add(1);
         (h >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Uniform in `[0, 1)` tied to the cell at the given offset and this generation, not to
+    /// who asks: every cell that asks about the same target gets the same number. Outside a
+    /// bounded grid it returns 1.0.
+    pub fn random_at(&self, c: &CellContext, dx: i64, dy: i64, dz: i64) -> f64 {
+        let axis = |base: usize, d: i64, len: usize| -> Option<u64> {
+            let v = (base as i128) + i128::from(d);
+            let len = len as i128;
+            match self.boundary {
+                BoundaryMode::Toroidal => Some(v.rem_euclid(len) as u64),
+                BoundaryMode::Bounded { .. } => (0..len).contains(&v).then_some(v as u64),
+            }
+        };
+        let (Some(x), Some(y), Some(z)) = (
+            axis(c.x, dx, self.dims.width),
+            axis(c.y, dy, self.dims.height),
+            axis(c.z, dz, self.dims.depth),
+        ) else {
+            return 1.0;
+        };
+        let cell = z
+            .wrapping_mul(0x1_0000_0001)
+            .wrapping_add(y << 20)
+            .wrapping_add(x);
+        let h = mix(self.rng_stream ^ mix(cell) ^ 0x5EED_0FA7);
+        (h >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Steps `1..=max` along `dir`, starting at offset `from`, to the first non-empty cell;
+    /// `max + 1` if none.
+    pub fn distance_to(&self, c: &CellContext, from: [i64; 3], dir: [i64; 3], max: i64) -> i64 {
+        let max = max.clamp(0, 4096);
+        for k in 1..=max {
+            let at = |i: usize| from[i].saturating_add(dir[i].saturating_mul(k));
+            if self.neighbor(c, at(0), at(1), at(2)) != 0 {
+                return k;
+            }
+        }
+        max + 1
     }
 
     pub fn neighbor(&self, c: &CellContext, dx: i64, dy: i64, dz: i64) -> i64 {
@@ -156,11 +198,62 @@ pub fn register_api(
         }
     });
 
-    let v = Arc::clone(&view);
+    // Reading beyond the 3x3x3 block means an empty cell may react to cells the skip
+    // would never look at, so such a read also disables the empty-region skip.
+    let (v, flag) = (Arc::clone(&view), position_flag.clone());
     engine.register_fn(
         "neighbor",
-        move |c: &mut CellContext, dx: i64, dy: i64, dz: i64| v.neighbor(c, dx, dy, dz),
+        move |c: &mut CellContext, dx: i64, dy: i64, dz: i64| {
+            if dx
+                .unsigned_abs()
+                .max(dy.unsigned_abs())
+                .max(dz.unsigned_abs())
+                > 1
+            {
+                rng!(flag);
+            }
+            v.neighbor(c, dx, dy, dz)
+        },
     );
+    let (v, flag) = (Arc::clone(&view), position_flag.clone());
+    engine.register_fn(
+        "distance_to",
+        move |c: &mut CellContext, dx: i64, dy: i64, dz: i64, max: i64| {
+            if max > 1 {
+                rng!(flag);
+            }
+            v.distance_to(c, [0; 3], [dx, dy, dz], max)
+        },
+    );
+    // distance_to(ox, oy, oz, dx, dy, dz, max): the same scan, started at offset (ox, oy, oz).
+    let (v, flag) = (Arc::clone(&view), position_flag.clone());
+    engine.register_fn(
+        "distance_to",
+        move |c: &mut CellContext,
+              ox: i64,
+              oy: i64,
+              oz: i64,
+              dx: i64,
+              dy: i64,
+              dz: i64,
+              max: i64| {
+            rng!(flag);
+            v.distance_to(c, [ox, oy, oz], [dx, dy, dz], max)
+        },
+    );
+    let (v, flag) = (Arc::clone(&view), position_flag.clone());
+    engine.register_fn(
+        "random_at",
+        move |c: &mut CellContext, dx: i64, dy: i64, dz: i64| {
+            rng!(flag);
+            v.random_at(c, dx, dy, dz)
+        },
+    );
+    let (v, flag) = (Arc::clone(&view), position_flag.clone());
+    engine.register_fn("generation", move |_: &mut CellContext| {
+        rng!(flag);
+        v.generation as i64
+    });
     let v = Arc::clone(&view);
     engine.register_fn("count_moore", move |c: &mut CellContext, t: i64| {
         v.count(c, t, count_moore)

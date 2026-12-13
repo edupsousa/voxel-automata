@@ -72,7 +72,7 @@ pub fn create_sandboxed_engine() -> Engine {
     STD_PACKAGE.register_into_engine(&mut engine);
     engine.set_max_operations(MAX_OPERATIONS);
     engine.set_max_call_levels(MAX_CALL_LEVELS);
-    engine.set_max_expr_depths(32, 16);
+    engine.set_max_expr_depths(64, 32);
     engine.set_max_string_size(128);
     engine.set_max_array_size(64);
     // A limit of 0 means "unlimited" in Rhai, so maps are disabled at the syntax level
