@@ -1249,7 +1249,7 @@ pub fn all() -> Vec<Sample> {
     out.push(Sample {
         file_name: "snow_globe.caconf",
         title: "Snow globe",
-        description: "Snow swirls inside a glass globe around a pine and a small house. The snow falls toward the bottom of your screen, so orbit the camera up and down to tilt the globe and watch it slide the other way. Tilting all the way to a top view pours it toward the side.",
+        description: "Snow swirls inside a glass globe around a pine and a small house. The snow falls toward the bottom of your screen, so orbit the camera up and down to tilt the globe and watch it slide the other way. Turn it all the way upside down and the snow settles on the old ceiling.",
         config: config(Spec {
             dims: dg,
             boundary: BoundaryMode::Bounded { border_state: 1 },
