@@ -66,8 +66,8 @@ All methods are called on `ctx`.
 |---|---|---|
 | `ctx.state()` | int | The cell's current state. |
 | `ctx.x()` `ctx.y()` `ctx.z()` | int | The cell's coordinates, from 0. **Y is up.** Using these turns off the [empty-region skip](#performance-notes). |
-| `ctx.generation()` | int | The step number, from 0. Handy for rules that alternate phases (`ctx.generation() % 2`). Turns off the [empty-region skip](#performance-notes). |
-| `ctx.global(name)` | int or float | The value of a [global](#globals-init-and-tick) set by `init` or `tick`. An unknown name is an error. Turns off the [empty-region skip](#performance-notes). |
+| `ctx.generation()` | int | The step number, from 0. Handy for rules that alternate phases (`ctx.generation() % 2`). |
+| `ctx.global(name)` | int or float | The value of a [global](#globals-init-and-tick) set by `init` or `tick`. An unknown name is an error. |
 | `ctx.neighbor(dx, dy, dz)` | int | State of the cell at offset `(dx, dy, dz)`. Offsets may be any size; out-of-range cells follow the [boundary mode](#boundaries). Reading further than 1 cell away turns off the [empty-region skip](#performance-notes). |
 | `ctx.distance_to(dx, dy, dz, max)` | int | Walks from the cell in direction `(dx, dy, dz)` and returns the number of steps (`1..=max`) to the first non-zero cell, or `max + 1` if there is none. Free cells ahead = result - 1. |
 | `ctx.distance_to(ox, oy, oz, dx, dy, dz, max)` | int | The same walk, started at offset `(ox, oy, oz)`, for example along a neighboring lane. |
@@ -289,7 +289,6 @@ fn step(ctx) {
   helper functions. They cannot use `ctx`.
 - An error in `init` or `tick` stops the simulation, like an error in `step`, and the message
   starts with `init failed:` or `tick failed:`.
-- Reading `ctx.global()` turns off the [empty-region skip](#performance-notes).
 
 ### Bit flags
 
@@ -345,9 +344,11 @@ arithmetic expression into several statements or small helper functions.
 - **Empty-region skip.** If the rule returns `0` for a cell with state `0` and no live
   neighbors, the engine skips empty regions entirely, which makes sparse patterns much faster.
   This is detected automatically when the script is compiled. It is switched off when the rule
-  reads `x()`, `y()` or `z()`, `generation()` or `global()`, looks more than 1 cell away (`neighbor` with a
-  larger offset, or `distance_to` with `max` above 1), or uses any [random function](#randomness), because then an empty
-  cell's result is no longer predictable.
+  reads `x()`, `y()` or `z()`, looks more than 1 cell away (`neighbor` with a larger offset, or
+  `distance_to` with `max` above 1), or uses any [random function](#randomness), because then an
+  empty cell's result is no longer predictable. A rule that reads `generation()` or a
+  [global](#globals-init-and-tick) keeps the skip: the engine repeats the check with each
+  generation's values, so a rule that wakes up empty cells later still works.
 - Prefer the counters (`count_*`) over many `neighbor` calls: they are native and take a fast
   path for interior cells.
 - Each operation counts toward the 5000 budget, so tight loops over big ranges are

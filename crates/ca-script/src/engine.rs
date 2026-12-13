@@ -1,12 +1,12 @@
 //! Sandboxed Rhai engine, rule compilation, and the parallel step driver.
 
-use crate::api::{CellContext, Globals, GridView, TickHandle, register_api};
+use crate::api::{CellContext, Globals, GridView, ProbeFlags, TickHandle, register_api};
 use ca_core::grid::{BoundaryMode, GridDimensions};
 use ca_core::sim::{Simulation, StepStats};
 use rhai::module_resolvers::DummyModuleResolver;
 use rhai::packages::{Package, StandardPackage};
 use rhai::{AST, CallFnOptions, Dynamic, Engine, EvalAltResult, Module, Position, Scope, Shared};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
 pub const MAX_OPERATIONS: u64 = 5_000;
@@ -112,13 +112,9 @@ pub fn create_sandboxed_engine() -> Engine {
     engine
 }
 
-fn build_engine(
-    view: Arc<GridView>,
-    position_flag: Option<Arc<AtomicBool>>,
-    consts: &Shared<Module>,
-) -> Engine {
+fn build_engine(view: Arc<GridView>, flags: Option<ProbeFlags>, consts: &Shared<Module>) -> Engine {
     let mut engine = create_sandboxed_engine();
-    register_api(&mut engine, view, position_flag);
+    register_api(&mut engine, view, flags);
     // Makes the script's top-level constants visible by name inside every function.
     engine.register_global_module(consts.clone());
     engine
@@ -129,7 +125,12 @@ fn build_engine(
 pub struct CompiledRule {
     source: String,
     ast: AST,
+    /// Empty cells stay empty (checked with the initial globals, at generation 0).
     quiescent: bool,
+    /// An empty cell's result can depend on its position or on randomness: never skip.
+    position_dependent: bool,
+    /// An empty cell's result can depend on `generation()` or a global: probe every step.
+    time_dependent: bool,
     /// The script's top-level `const`s, evaluated once at compile time.
     consts: Shared<Module>,
     id: u64,
@@ -197,6 +198,8 @@ pub fn compile_rule(source: &str) -> Result<CompiledRule, ScriptDiagnostic> {
         has_tick: has_hook(TICK_HOOK),
         ast,
         quiescent: false,
+        position_dependent: false,
+        time_dependent: false,
         consts,
         id: NEXT_RULE_ID.fetch_add(1, Ordering::Relaxed),
     };
@@ -204,8 +207,8 @@ pub fn compile_rule(source: &str) -> Result<CompiledRule, ScriptDiagnostic> {
     // resulting globals are what the quiescence probe sees.
     let view = empty_view();
     let globals = run_hooks(&rule, &view, true, &Globals::default()).map_err(|e| e.diagnostic)?;
-    rule.quiescent =
-        probe_quiescence(&rule.ast, &rule.consts, Arc::new(globals)).map_err(|mut d| {
+    let probe =
+        probe_quiescence(&rule.ast, &rule.consts, Arc::new(globals), 0).map_err(|mut d| {
             // A top-level `let` is scratch space, so a function cannot see it. Say what to do.
             if let Some(name) = d.message.strip_prefix("Variable not found: ")
                 && lets.iter().any(|l| l == name)
@@ -214,6 +217,9 @@ pub fn compile_rule(source: &str) -> Result<CompiledRule, ScriptDiagnostic> {
             }
             d
         })?;
+    rule.quiescent = probe.empty_stays_empty && !probe.position_dependent;
+    rule.position_dependent = probe.position_dependent;
+    rule.time_dependent = probe.time_dependent;
     Ok(rule)
 }
 
@@ -240,17 +246,38 @@ fn evaluate_constants(
     Ok((module.into(), lets))
 }
 
-/// Evaluates the rule on an empty context (state 0, all neighbors dead).
-/// `Ok(true)` only if the result is 0 and the rule never consulted its position,
-/// which makes skipping dead regions safe. Errors here mean the rule is invalid.
+/// What evaluating the rule on an empty cell (state 0, all neighbors dead) showed.
+#[derive(Debug, Clone, Copy)]
+struct Probe {
+    /// The result was 0.
+    empty_stays_empty: bool,
+    position_dependent: bool,
+    time_dependent: bool,
+}
+
+/// Evaluates the rule on an empty context at `generation` with `globals`. Skipping dead regions
+/// is safe only if the result is 0 and the script did not look at its position or use random
+/// numbers. Errors here mean the rule is invalid.
 fn probe_quiescence(
     ast: &AST,
     consts: &Shared<Module>,
     globals: Arc<Globals>,
-) -> Result<bool, ScriptDiagnostic> {
-    let flag = Arc::new(AtomicBool::new(false));
-    let view = Arc::new(Arc::unwrap_or_clone(empty_view()).with_globals(globals));
-    let engine = build_engine(view, Some(Arc::clone(&flag)), consts);
+    generation: u64,
+) -> Result<Probe, ScriptDiagnostic> {
+    let flags = ProbeFlags::default();
+    let dims = GridDimensions {
+        width: 3,
+        height: 3,
+        depth: 3,
+    };
+    let view = GridView::new(
+        dims,
+        BoundaryMode::Toroidal,
+        Arc::new(vec![0; 27]),
+        generation,
+    )
+    .with_globals(globals);
+    let engine = build_engine(Arc::new(view), Some(flags.clone()), consts);
     let ctx = CellContext {
         x: 1,
         y: 1,
@@ -259,7 +286,11 @@ fn probe_quiescence(
         rng_draws: 0,
     };
     let result = call_step(&engine, ast, ctx).map_err(|e| ScriptDiagnostic::from(&*e))?;
-    Ok(result == 0 && !flag.load(Ordering::Relaxed))
+    Ok(Probe {
+        empty_stays_empty: result == 0,
+        position_dependent: flags.position.load(Ordering::Relaxed),
+        time_dependent: flags.time.load(Ordering::Relaxed),
+    })
 }
 
 /// The globals a rule has built up while running, tied to the rule and generation they belong to.
@@ -356,7 +387,15 @@ pub fn step_simulation(
     );
     let engine = build_engine(view, None, &rule.consts);
     let ast = &rule.ast;
-    let result = sim.step_parallel(rule.quiescent, |x, y, z, state| {
+    // A rule that reads the generation or a global gets its empty-cell check repeated with this
+    // generation's values; otherwise the compile-time answer holds.
+    let skip_empty = if rule.time_dependent && !rule.position_dependent {
+        probe_quiescence(&rule.ast, &rule.consts, Arc::clone(&globals), generation)
+            .is_ok_and(|p| p.empty_stays_empty && !p.position_dependent)
+    } else {
+        rule.quiescent
+    };
+    let result = sim.step_parallel(skip_empty, |x, y, z, state| {
         let ctx = CellContext {
             x,
             y,

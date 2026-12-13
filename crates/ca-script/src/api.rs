@@ -224,15 +224,24 @@ impl GridView {
     }
 }
 
-/// Registers `CellContext` and its methods on `engine`. If `position_flag` is set, it is
-/// raised whenever a script reads `x()`, `y()` or `z()` (used by the quiescence probe).
-pub fn register_api(
-    engine: &mut Engine,
-    view: Arc<GridView>,
-    position_flag: Option<Arc<AtomicBool>>,
-) {
+/// Flags the quiescence probe uses to learn what an empty-cell evaluation depended on.
+#[derive(Debug, Clone, Default)]
+pub struct ProbeFlags {
+    /// Raised by anything that makes an empty cell's result unpredictable: `x()`, `y()`, `z()`,
+    /// random functions, and reads beyond the 3x3x3 block.
+    pub position: Arc<AtomicBool>,
+    /// Raised by `generation()` and `global()`: the result may differ between generations, so
+    /// the probe has to be repeated with each generation's values.
+    pub time: Arc<AtomicBool>,
+}
+
+/// Registers `CellContext` and its methods on `engine`. With `flags` set (the quiescence
+/// probe), they record what the script read.
+pub fn register_api(engine: &mut Engine, view: Arc<GridView>, flags: Option<ProbeFlags>) {
+    let position_flag = flags.as_ref().map(|f| Arc::clone(&f.position));
+    let time_flag = flags.map(|f| f.time);
     engine.register_type_with_name::<CellContext>("CellContext");
-    register_globals_api(engine, &view, position_flag.clone());
+    register_globals_api(engine, &view, time_flag.clone());
     engine.register_fn("state", |c: &mut CellContext| i64::from(c.current_state));
 
     macro_rules! coord {
@@ -332,7 +341,7 @@ pub fn register_api(
             v.random_at(c, dx, dy, dz)
         },
     );
-    let (v, flag) = (Arc::clone(&view), position_flag.clone());
+    let (v, flag) = (Arc::clone(&view), time_flag);
     engine.register_fn("generation", move |_: &mut CellContext| {
         rng!(flag);
         v.generation as i64
@@ -404,9 +413,9 @@ fn runtime_error(msg: impl Into<String>) -> Box<EvalAltResult> {
 pub fn register_globals_api(
     engine: &mut Engine,
     view: &Arc<GridView>,
-    position_flag: Option<Arc<AtomicBool>>,
+    time_flag: Option<Arc<AtomicBool>>,
 ) {
-    let (v, flag) = (Arc::clone(view), position_flag);
+    let (v, flag) = (Arc::clone(view), time_flag);
     engine.register_fn(
         "global",
         move |_: &mut CellContext, name: &str| -> Result<Dynamic, Box<EvalAltResult>> {

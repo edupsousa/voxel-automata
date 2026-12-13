@@ -595,3 +595,23 @@ fn rules_without_hooks_are_unaffected() {
     let rule = compile_rule("fn step(ctx) { ctx.state() }").unwrap();
     assert!(rule.is_quiescent());
 }
+
+#[test]
+fn empty_region_skip_is_rechecked_when_a_rule_depends_on_time() {
+    // Empty cells stay empty at first, then the generation (or a global) turns them on.
+    for script in [
+        "fn step(ctx) { if ctx.generation() >= 2 { 1 } else { 0 } }",
+        "fn tick(g) { g.set(\"v\", if g.generation() >= 2 { 1 } else { 0 }); }\n\
+         fn step(ctx) { ctx.global(\"v\") }",
+    ] {
+        let rule = compile_rule(script).unwrap();
+        assert!(rule.is_quiescent(), "quiescent while dormant: {script}");
+        let mut sim = Simulation::new(dims(4, 1, 1), BoundaryMode::Toroidal).unwrap();
+        let mut state = RuleState::new();
+        for generation in 0..4u8 {
+            step_simulation(&mut sim, &rule, &mut state).unwrap();
+            let expected = u8::from(generation >= 2);
+            assert_eq!(sim.current(), &[expected; 4], "{script} at {generation}");
+        }
+    }
+}
