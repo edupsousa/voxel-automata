@@ -215,7 +215,7 @@ fn cyclic(states: u32, threshold: u32) -> String {
 const FOREST_FIRE: &str = "// Drossel-Schwabl forest fire. 0 empty, 1 tree, 2 burning.\n\
 // Trees grow with probability P, lightning ignites a tree with probability F,\n\
 // and fire spreads to every neighboring tree. Keep F much smaller than P.\n\
-fn step(ctx) {\n    let P = 0.01;\n    let F = 0.00005;\n    let s = ctx.state();\n    if s == 2 { 0 }\n    \
+const P = 0.01;\nconst F = 0.00005;\nfn step(ctx) {\n    let s = ctx.state();\n    if s == 2 { 0 }\n    \
 else if s == 1 { if ctx.count_moore_2d(2) > 0 || ctx.chance(F) { 2 } else { 1 } }\n    \
 else if ctx.chance(P) { 1 } else { 0 }\n}\n";
 
@@ -224,7 +224,7 @@ else if ctx.chance(P) { 1 } else { 0 }\n}\n";
 const EPIDEMIC: &str = "// SIRS epidemic. 1 susceptible, 2 infected, 3 recovered (immune), 0 empty.\n\
 // Each infected neighbor infects with probability BETA per step; infected recover with\n\
 // probability GAMMA; immunity wanes with probability XI.\n\
-fn step(ctx) {\n    let BETA = 0.18;\n    let GAMMA = 0.2;\n    let XI = 0.04;\n    let s = ctx.state();\n    if s == 1 {\n        let n = ctx.count_moore_2d(2);\n        \
+const BETA = 0.18;\nconst GAMMA = 0.2;\nconst XI = 0.04;\nfn step(ctx) {\n    let s = ctx.state();\n    if s == 1 {\n        let n = ctx.count_moore_2d(2);\n        \
 let i = 0;\n        while i < n { if ctx.chance(BETA) { return 2; } i += 1; }\n        1\n    }\n    \
 else if s == 2 { if ctx.chance(GAMMA) { 3 } else { 2 } }\n    \
 else if s == 3 { if ctx.chance(XI) { 1 } else { 3 } }\n    else { 0 }\n}\n";
@@ -261,13 +261,14 @@ fn wet(s) { s == 7 || s >= 8 }
 fn isg(s) { s >= 3 && s <= 6 }
 fn gm(s) { if s >= 3 && s <= 6 { s - 3 } else { -1 } }
 
+const P = 0.012;       // chance per step that air under a cloud spawns a drop
+const ABSORB = 0.3;    // chance per step that water soaks into totally dry ground
+const D_DOWN = 0.04;   // chance per step that moisture seeps one cell down
+const D_SIDE = 0.02;   // chance per step that moisture creeps sideways
+const DRY = 0.004;     // chance per step that exposed ground loses a moisture level
+const LEVEL = 0.5;     // chance per step that piled-up water spreads sideways
+
 fn step(ctx) {
-    let P = 0.012;       // chance per step that air under a cloud spawns a drop
-    let ABSORB = 0.3;    // chance per step that water soaks into totally dry ground
-    let D_DOWN = 0.04;   // chance per step that moisture seeps one cell down
-    let D_SIDE = 0.02;   // chance per step that moisture creeps sideways
-    let DRY = 0.004;     // chance per step that exposed ground loses a moisture level
-    let LEVEL = 0.5;     // chance per step that piled-up water spreads sideways
     let s = ctx.state();
     let above = ctx.neighbor(0, 1, 0);
     let below = ctx.neighbor(0, -1, 0);
@@ -425,11 +426,13 @@ fn wants(ctx, oz, side) {
     if gap_at(ctx, oz + side) <= gap { return false; }           // no better there
     let b = ctx.distance_to(0, 0, oz + side, -1, 0, 0, 5);
     if b <= 5 && ctx.neighbor(-b, 0, oz + side) >= b { return false; } // would cut someone off
-    ctx.random_at(0, 0, oz) < 0.7
+    ctx.random_at(0, 0, oz) < LANE_CHANGE
 }
 
+const DAWDLE = 0.25;   // chance a moving car slows down for no reason
+const LANE_CHANGE = 0.7; // chance a held-up car takes a free, better lane
+
 fn step(ctx) {
-    let P = 0.25;
     let s = ctx.state();
     if s >= 13 { return s; }
     if ctx.generation() % 2 == 0 {
@@ -451,11 +454,11 @@ fn step(ctx) {
         if !car(sb) { return 0; }
         let gap = k + ctx.distance_to(1, 0, 0, 5) - 1;
         let a = accel(sb, gap);
-        if a > 0 && ctx.random_at(-k, 0, 0) < P { a -= 1; }
+        if a > 0 && ctx.random_at(-k, 0, 0) < DAWDLE { a -= 1; }
         return if a == k { 1 + a } else { 0 };
     }
     let a = accel(s, gap_at(ctx, 0));
-    if a > 0 && ctx.random_at(0, 0, 0) < P { a -= 1; }
+    if a > 0 && ctx.random_at(0, 0, 0) < DAWDLE { a -= 1; }
     if a == 0 { 1 } else { 0 }
 }
 "#;
