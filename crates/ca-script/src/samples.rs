@@ -10,6 +10,7 @@ use ca_core::settings::{CameraSettings, PaletteSettings};
 use ca_core::{BoundaryMode, GridDimensions};
 
 mod computing;
+mod fire;
 
 pub struct Sample {
     pub file_name: &'static str,
@@ -1362,6 +1363,7 @@ pub fn all() -> Vec<Sample> {
         }),
     });
     out.extend(computing::all());
+    out.extend(fire::all());
     for sample in &mut out {
         if let Some(notes) = notes_for(sample.file_name) {
             sample.config.rule_script = format!("{notes}{}", sample.config.rule_script);

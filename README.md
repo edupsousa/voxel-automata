@@ -19,7 +19,7 @@ live cell as a voxel. It runs on Linux and Windows.
 - **Color mapping.** Give each state its own color, use a gradient, or hide states you do not want to see.
 - **Slice isolation** cuts the grid on any axis to see inside it.
 - **Save everything.** `.caconf` stores a full setup: rule, grid, seed, colors, camera and the initial state.
-- **32 ready-made samples**: Game of Life and relatives, Wireworld, Langton's ant, a Turing machine, a sandpile, forest fire, epidemic, rain, clouds and more.
+- **33 ready-made samples**: Game of Life and relatives, Wireworld, Langton's ant, a Turing machine, a sandpile, forest fire, epidemic, rain, clouds and more.
 
 ![The workbench: grid, seed and slice controls on the left, the 3D view in the middle, the rule editor below, and color and file controls on the right](docs/img/rain.png)
 
@@ -110,7 +110,7 @@ the app with `--config`.
 | Life and relatives (2D) | Gosper glider gun, R-pentomino, random soup, HighLife, Day & Night, Seeds, Maze |
 | Other 2D models | Brian's Brain, Wireworld, cyclic spirals, forest fire, epidemic (SIRS) |
 | Computation and games | Rule 110 spacetime diagram, Langton's ant, Turing machine (busy beaver), odd-even sorting, spatial prisoner's dilemma |
-| Physics | Abelian sandpile, Ising model, HPP lattice gas |
+| Physics | Abelian sandpile, Ising model, HPP lattice gas, fire (2D) |
 | 3D Life | rules 5766 and 4555 |
 | 3D Generations | crystal growth, clouds, pyroclastic, amoeba |
 | 3D natural models | rain, cloud formation, flood, snow globe (tilts with the camera) |
