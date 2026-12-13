@@ -237,13 +237,107 @@ if next_cld && ctx.chance(0.03) { next_cld = false; }\n    \
 if ctx.chance(0.002) { next_hum = true; }\n    if ctx.chance(0.0002) { next_act = true; }\n    \
 let out = 0;\n    if next_hum { out += 1; }\n    if next_act { out += 2; }\n    if next_cld { out += 4; }\n    out\n}\n";
 
-/// 3D rain: drops spawn under a cloud slab, fall under gravity and collect as water.
-const RAIN: &str = "// Rain. 0 air, 1 cloud, 2 raindrop, 3 ground, 4 collected water. (Y is up.)\n\
-// Air under a cloud spawns a drop with probability P; drops fall one cell per step and\n\
-// turn into water when they land.\nfn step(ctx) {\n    let P = 0.004;\n    let s = ctx.state();\n    if s == 0 {\n        let above = ctx.neighbor(0, 1, 0);\n        \
-if above == 2 { 2 } else if above == 1 && ctx.chance(P) { 2 } else { 0 }\n    }\n    \
-else if s == 2 {\n        let below = ctx.neighbor(0, -1, 0);\n        \
-if below == 0 { 0 } else if below == 3 || below == 4 { 4 } else { 2 }\n    }\n    else { s }\n}\n";
+/// 3D rain: drops fall, soak into ground whose moisture spreads, and surplus water runs downhill.
+const RAIN: &str = r#"// Rain. (Y is up.)
+// 0 air, 1 cloud, 2 raindrop, 3..6 ground (3 dry ... 6 saturated), 7 water,
+// 8 water being absorbed, 9..12 water about to slide (+x, -x, +z, -z).
+//
+// A cell can only rewrite itself, so a slide takes two steps: the water cell announces its
+// direction (9..12), then the air cell it points at becomes water and the announcer vanishes.
+// Both sides check the same cells, so they always agree. Absorption works the same way:
+// water becomes 8, then the ground below gains one moisture level and the 8 vanishes.
+fn dx(d) { if d == 0 { 1 } else if d == 1 { -1 } else { 0 } }
+fn dz(d) { if d == 2 { 1 } else if d == 3 { -1 } else { 0 } }
+fn wet(s) { s == 7 || s >= 8 }
+fn isg(s) { s >= 3 && s <= 6 }
+fn gm(s) { if s >= 3 && s <= 6 { s - 3 } else { -1 } }
+
+fn step(ctx) {
+    let P = 0.012;       // chance per step that air under a cloud spawns a drop
+    let ABSORB = 0.3;    // chance per step that water soaks into totally dry ground
+    let D_DOWN = 0.04;   // chance per step that moisture seeps one cell down
+    let D_SIDE = 0.02;   // chance per step that moisture creeps sideways
+    let DRY = 0.004;     // chance per step that exposed ground loses a moisture level
+    let LEVEL = 0.5;     // chance per step that piled-up water spreads sideways
+    let s = ctx.state();
+    let above = ctx.neighbor(0, 1, 0);
+    let below = ctx.neighbor(0, -1, 0);
+
+    if s == 0 {
+        // Water sliding in from the side (a drop landing here wins the tie).
+        if above != 2 {
+            if ctx.neighbor(-1, 0, 0) == 9 || ctx.neighbor(1, 0, 0) == 10 { return 7; }
+            if ctx.neighbor(0, 0, -1) == 11 || ctx.neighbor(0, 0, 1) == 12 { return 7; }
+        }
+        if above == 2 { return 2; }
+        if above == 1 && ctx.chance(P) { return 2; }
+        return 0;
+    }
+    if s == 2 { return if below == 0 { 0 } else { 7 }; }
+    if isg(s) {
+        let m = s - 3;
+        if above == 8 { return s + 1; }
+        // Moisture flows to drier neighbors: easily downward, slowly sideways, never upward.
+        let hi = -1;
+        let lo = 9;
+        for d in 0..4 {
+            let nb = ctx.neighbor(dx(d), 0, dz(d));
+            let g = gm(nb);
+            if g > hi { hi = g; }
+            if g >= 0 && g < lo { lo = g; }
+        }
+        let n = m;
+        if gm(above) > m && ctx.chance(D_DOWN) { n += 1; }
+        else if hi >= m + 2 && ctx.chance(D_SIDE) { n += 1; }
+        let gb = gm(below);
+        if gb >= 0 && gb < m && ctx.chance(D_DOWN) { n -= 1; }
+        else if lo <= m - 2 && ctx.chance(D_SIDE) { n -= 1; }
+        if above == 0 && n > 0 && ctx.chance(DRY) { n -= 1; }
+        return 3 + n;
+    }
+    if s == 8 { return 0; }
+    if s >= 9 {
+        // Leave if the target is still free, otherwise stay as water.
+        let d = s - 9;
+        if ctx.neighbor(dx(d), 0, dz(d)) != 0 { return 7; }
+        return if ctx.neighbor(dx(d), 1, dz(d)) == 2 { 7 } else { 0 };
+    }
+    if s != 7 { return s; }
+
+    // Water.
+    if below == 0 { return 2; }
+    // Thirstier ground (lower moisture) soaks faster; saturated ground takes nothing.
+    if isg(below) && below < 6 {
+        let thirst = (6 - below).to_float() / 3.0;
+        if ctx.chance(ABSORB * thirst) { return 8; }
+    }
+    let start = ctx.random_int(4);
+    // Downhill: the side cell is open and has nothing under it.
+    for i in 0..4 {
+        let d = (start + i) % 4;
+        if ctx.neighbor(dx(d), 0, dz(d)) != 0 { continue; }
+        if ctx.neighbor(dx(d), -1, dz(d)) == 0 { return 9 + d; }
+    }
+    // A thin film on the ground runs onto a lower thin film beside it.
+    if isg(below) {
+        for i in 0..4 {
+            let d = (start + i) % 4;
+            if ctx.neighbor(dx(d), 0, dz(d)) != 0 { continue; }
+            if ctx.neighbor(dx(d), -1, dz(d)) != 7 { continue; }
+            let low = ctx.neighbor(dx(d), -2, dz(d));
+            if isg(low) { return 9 + d; }
+        }
+    }
+    // Flooding: water three or more deep spreads over level ground.
+    if wet(below) && wet(ctx.neighbor(0, -2, 0)) && ctx.chance(LEVEL) {
+        for i in 0..4 {
+            let d = (start + i) % 4;
+            if ctx.neighbor(dx(d), 0, dz(d)) == 0 { return 9 + d; }
+        }
+    }
+    7
+}
+"#;
 
 fn forest_cells(d: GridDimensions) -> Vec<u8> {
     (0..d.total_cells())
@@ -773,7 +867,7 @@ pub fn all() -> Vec<Sample> {
     out.push(Sample {
         file_name: "rain.caconf",
         title: "3D rain",
-        description: "Patchy clouds release random raindrops that fall and collect on uneven ground.",
+        description: "Patchy clouds release raindrops. Dry ground soaks them up; once it is wet, water runs downhill and floods over the rims of basins.",
         config: config(Spec {
             dims: dr,
             boundary: BoundaryMode::Bounded { border_state: 3 },
@@ -782,8 +876,16 @@ pub fn all() -> Vec<Sample> {
             palette: PaletteSettings::Discrete(vec![
                 (1, [0.85, 0.87, 0.92, 1.0]),
                 (2, [0.4, 0.6, 1.0, 1.0]),
-                (3, [0.4, 0.33, 0.25, 1.0]),
-                (4, [0.15, 0.35, 0.9, 1.0]),
+                (3, [0.45, 0.37, 0.27, 1.0]),
+                (4, [0.37, 0.3, 0.22, 1.0]),
+                (5, [0.29, 0.23, 0.17, 1.0]),
+                (6, [0.21, 0.16, 0.12, 1.0]),
+                (7, [0.15, 0.35, 0.9, 1.0]),
+                (8, [0.15, 0.35, 0.9, 1.0]),
+                (9, [0.15, 0.35, 0.9, 1.0]),
+                (10, [0.15, 0.35, 0.9, 1.0]),
+                (11, [0.15, 0.35, 0.9, 1.0]),
+                (12, [0.15, 0.35, 0.9, 1.0]),
             ]),
             tps: 15.0,
             front: false,
@@ -878,3 +980,33 @@ mod tests {
         assert!(clouds < total / 2, "sky is saturated: {clouds}");
     }
 }
+    #[test]
+    fn rain_soaks_into_ground_and_flows_downhill() {
+        let s = all()
+            .into_iter()
+            .find(|s| s.file_name == "rain.caconf")
+            .unwrap();
+        let c = &s.config;
+        let rule = compile_rule(&c.rule_script).unwrap();
+        let mut sim = Simulation::from_cells(c.dims, c.boundary, c.initial_cells.clone()).unwrap();
+        let count =
+            |sim: &Simulation, f: fn(u8) -> bool| sim.current().iter().filter(|&&v| f(v)).count();
+        let mut max_water = 0;
+        for _ in 0..400 {
+            step_simulation(&mut sim, &rule).unwrap();
+            max_water = max_water.max(count(&sim, |v| v >= 7));
+        }
+        assert!(max_water > 0, "water should collect");
+        // Moisture reaches ground cells that were never under a raindrop: it seeps downward.
+        let d = c.dims;
+        let deep_moist = (0..d.depth)
+            .flat_map(|z| (0..d.width).map(move |x| (x, z)))
+            .filter(|&(x, z)| (4..=6).contains(&sim.current()[d.linear_index(x, 0, z)]))
+            .count();
+        assert!(deep_moist > 0, "moisture should seep to the bottom layer");
+        assert!(
+            count(&sim, |v| v == 5 || v == 6) > 0,
+            "ground should get wet"
+        );
+    }
+
