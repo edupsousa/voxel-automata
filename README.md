@@ -112,6 +112,7 @@ the app with `--config`.
 | 3D Life | rules 5766 and 4555 |
 | 3D Generations | crystal growth, clouds, pyroclastic, amoeba |
 | 3D natural models | rain, cloud formation, flood |
+| Traffic | multi-lane highway (Nagel-Schreckenberg), grid traffic (Biham-Middleton-Levine) |
 
 The samples are generated from code. To rebuild them, run
 `cargo run -p ca-script --example gen_samples -- samples`.

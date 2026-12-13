@@ -135,8 +135,9 @@ fn step(ctx) {
 
 Randomness is **reproducible**. Each draw depends only on the generation number, the cell's
 position and how many draws that cell has already made this step. So Reset replays exactly the
-same run, and thread timing never changes a result. Two cells never share a stream, and every
-generation gets a fresh one.
+same run, and thread timing never changes a result. Two cells never share a `random()` stream, and every
+generation gets a fresh one. When two cells must agree on one random outcome, for example a
+car and the cell it moves into, both call `random_at` on the same target instead.
 
 ```rhai
 // Forest fire: 0 empty, 1 tree, 2 burning.
@@ -336,14 +337,57 @@ fn step(ctx) {
 }
 ```
 
-### Cars on a ring road (1D, wraps in x)
+### Moving things: the pull pattern
+
+A cell can only rewrite itself, so a thing cannot "move". Instead, the cell it leaves and the
+cell it arrives at both look at the same cells and reach the same answer: the source turns
+empty, and the target pulls the thing in. The recipes below follow this pattern. If things
+vanish or duplicate, the two sides are checking different cells or using different random
+numbers (use `random_at` for the latter).
+
+### Alternating phases (1D/2D, wraps)
+
 ```rhai
-// 0 empty, 1 car. A car moves right when the cell ahead is free. The cell it moves into
-// pulls it in by looking one cell back, so both sides agree.
+// Biham-Middleton-Levine traffic. 1 red car (drives +x), 2 blue car (drives +z).
+// Red cars move on even generations and blue cars on odd ones.
 fn step(ctx) {
-    if ctx.state() == 1 {
-        if ctx.distance_to(1, 0, 0, 1) == 1 { 0 } else { 1 }
-    } else if ctx.neighbor(-1, 0, 0) == 1 { 1 } else { 0 }
+    let s = ctx.state();
+    if ctx.generation() % 2 == 0 {
+        if s == 0 { return if ctx.neighbor(-1, 0, 0) == 1 { 1 } else { 0 }; }
+        if s == 1 { return if ctx.neighbor(1, 0, 0) == 0 { 0 } else { 1 }; }
+    } else {
+        if s == 0 { return if ctx.neighbor(0, 0, -1) == 2 { 2 } else { 0 }; }
+        if s == 2 { return if ctx.neighbor(0, 0, 1) == 0 { 0 } else { 2 }; }
+    }
+    s
+}
+```
+
+### Traffic on a ring road (1D, wraps in x)
+
+```rhai
+// Nagel-Schreckenberg. 0 empty, 1..6 car going 0..5 cells per step (state = speed + 1).
+// A car speeds up, brakes for the car ahead and sometimes dawdles. The empty cell it lands
+// on works out the same result from the nearest car behind it.
+fn speed_after(s, gap) {
+    let a = if s < 5 { s } else { 5 };
+    if a > gap { gap } else { a }
+}
+
+fn step(ctx) {
+    let dawdle = 0.25;
+    let s = ctx.state();
+    if s == 0 {
+        let k = ctx.distance_to(-1, 0, 0, 5);          // distance to the car behind
+        if k > 5 { return 0; }
+        let gap = k + ctx.distance_to(1, 0, 0, 5) - 1; // free cells ahead of that car
+        let a = speed_after(ctx.neighbor(-k, 0, 0), gap);
+        if a > 0 && ctx.random_at(-k, 0, 0) < dawdle { a -= 1; }
+        return if a == k { 1 + a } else { 0 };
+    }
+    let a = speed_after(s, ctx.distance_to(1, 0, 0, 5) - 1);
+    if a > 0 && ctx.random_at(0, 0, 0) < dawdle { a -= 1; }
+    if a == 0 { 1 } else { 0 }
 }
 ```
 
@@ -370,7 +414,7 @@ fn step(ctx) {
 }
 ```
 
-More complete models live in `samples/`, generated from `crates/ca-script/src/samples.rs`.
+More complete models live in `samples/` (the highway adds lane changes to the ring road above), generated from `crates/ca-script/src/samples.rs`.
 
 ## Troubleshooting
 
@@ -383,4 +427,5 @@ More complete models live in `samples/`, generated from `crates/ca-script/src/sa
 | `Too many operations` | The 5000-operation budget ran out. Use the counters instead of long loops. |
 | Result is `()` / a type error | A branch returns nothing. Make sure every path ends in an integer. |
 | Nothing is drawn | Everything is dead, or the states you use are hidden in the palette. |
+| Things vanish or duplicate when they move | The cell they leave and the cell they enter must check the same cells and use the same random number: see [the pull pattern](#moving-things-the-pull-pattern) and `random_at`. |
 | A flat grid behaves oddly on a torus | Use the `_2d` counters when depth is 1. |
