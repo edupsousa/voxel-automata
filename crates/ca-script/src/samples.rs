@@ -999,7 +999,7 @@ pub fn all() -> Vec<Sample> {
     });
 
     let d = dims(160, 160, 1);
-    let n_states = 14u32;
+    let n_states = 5u32;
     let mut cyc = vec![0u8; d.total_cells()];
     for (i, c) in cyc.iter_mut().enumerate() {
         *c = 1 + (mix(0xC1C1 ^ i as u64) % u64::from(n_states)) as u8;
@@ -1007,7 +1007,7 @@ pub fn all() -> Vec<Sample> {
     out.push(Sample {
         file_name: "cyclic_spirals.caconf",
         title: "Cyclic CA: spirals",
-        description: "14 states in a rock-paper-scissors cycle. Random noise self-organises into rotating spiral waves.",
+        description: "5 states in a rock-paper-scissors cycle. Random noise self-organises into rotating spiral waves.",
         config: config(Spec {
             dims: d,
             boundary: BoundaryMode::Toroidal,
