@@ -53,7 +53,7 @@ cargo run --release -p ca-app -- --config samples/rain.caconf --play   # open a 
 
 Then:
 
-1. Pick a rule from the **Presets** list, or write your own.
+1. Load a sample with **Load .caconf** (see Samples below), or edit the rule in the script editor and press Ctrl+R.
 2. Press **Seed grid** to fill the grid, then **Play** (or press Space).
 3. Drag with the left mouse button to orbit, the right button to pan, and use the wheel to zoom.
 

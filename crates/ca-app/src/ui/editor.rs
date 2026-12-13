@@ -1,7 +1,6 @@
 //! Embedded Rhai editor: line numbers, syntax highlighting, diagnostics.
 
 use super::{Action, Metrics, UiModel};
-use ca_script::presets;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, Key, Modifiers, TextEdit, Ui};
 
@@ -113,24 +112,20 @@ pub fn draw(ui: &mut Ui, m: &mut UiModel, metrics: &Metrics, out: &mut Vec<Actio
     let apply_shortcut = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::R));
     ui.horizontal(|ui| {
         ui.heading("Rhai Rule Script");
-        egui::ComboBox::from_id_salt("preset")
-            .selected_text(
-                // Name the preset only while the editor still holds its exact source.
-                presets::ALL
-                    .iter()
-                    .find(|p| p.source == m.script)
-                    .map_or("Custom script", |p| p.name),
-            )
-            .show_ui(ui, |ui| {
-                for (i, p) in presets::ALL.iter().enumerate() {
-                    if ui.selectable_label(m.preset_index == i, p.name).clicked() {
-                        m.preset_index = i;
-                        out.push(Action::LoadPreset(i));
-                    }
-                }
-            });
-        if ui.button("Compile & Apply Rule (Ctrl+R)").clicked() || apply_shortcut {
+        let apply = egui::Button::new("Compile & Apply Rule (Ctrl+R)");
+        // Draw attention to the button while there is something to apply.
+        let apply = if m.rule_applied {
+            apply
+        } else {
+            apply.fill(Color32::from_rgb(150, 95, 20))
+        };
+        if ui.add(apply).clicked() || apply_shortcut {
             out.push(Action::ApplyRule);
+        }
+        if m.rule_applied {
+            ui.colored_label(Color32::from_rgb(110, 200, 120), "Applied");
+        } else {
+            ui.colored_label(Color32::from_rgb(255, 170, 80), "Unapplied changes");
         }
     });
 

@@ -189,10 +189,6 @@ impl State {
         let palette = ColorMappingStrategy::default();
         let mut model = UiModel::new(dims, &palette, presets::LIFE_3D_5766.source.to_string());
         model.seed.density_percent = 15.0;
-        model.preset_index = presets::ALL
-            .iter()
-            .position(|p| p.name == presets::LIFE_3D_5766.name)
-            .unwrap_or(0);
         model.show_ghosts = opts.show_ghosts;
         model.seed.shape = crate::ui::SeedShape::Random;
 
@@ -519,12 +515,6 @@ impl State {
             Action::ResetToInitial => self.worker.send(Command::ResetToInitial),
             Action::SetTps(t) => self.worker.send(Command::SetTps(t)),
             Action::ApplyRule => self.apply_rule(),
-            Action::LoadPreset(i) => {
-                if let Some(p) = presets::ALL.get(i) {
-                    self.model.script = p.source.to_string();
-                    self.apply_rule();
-                }
-            }
             Action::Seed => {
                 let (kind, state) = (self.model.seed.kind(), self.model.seed.state);
                 self.worker.send(Command::Seed { kind, state });
@@ -650,6 +640,10 @@ impl State {
         self.pull_worker_state();
 
         let metrics = self.metrics();
+        self.model.rule_applied = self
+            .rule
+            .active()
+            .is_some_and(|r| r.source() == self.model.script);
         let mut actions = Vec::new();
         let mut model = std::mem::replace(
             &mut self.model,
@@ -726,8 +720,8 @@ impl ApplicationHandler for App {
         let attrs = Window::default_attributes()
             .with_title("CA Workbench")
             .with_inner_size(LogicalSize::new(1280.0, 800.0))
-            // Captures use a fixed window size so output is reproducible.
-            .with_maximized(self.opts.record.is_none() && self.opts.screenshot.is_none());
+            // Recordings use a fixed window size so every frame has the same dimensions.
+            .with_maximized(self.opts.record.is_none());
         let result = event_loop
             .create_window(attrs)
             .context("creating window")

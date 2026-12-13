@@ -38,7 +38,6 @@ pub enum Action {
     /// `None` = uncapped.
     SetTps(Option<f64>),
     ApplyRule,
-    LoadPreset(usize),
     Seed,
     Resize,
     SetBoundary,
@@ -69,7 +68,8 @@ pub struct UiModel {
     pub colors: colors::ColorEditor,
     // Rule editor
     pub script: String,
-    pub preset_index: usize,
+    /// True while the editor text equals the source of the running rule.
+    pub rule_applied: bool,
     pub diagnostic: Option<ScriptDiagnostic>,
     pub rule_status: String,
     // Misc
@@ -96,7 +96,7 @@ impl UiModel {
             show_bounding_box: true,
             colors: colors::ColorEditor::from_strategy(palette),
             script,
-            preset_index: 0,
+            rule_applied: true,
             diagnostic: None,
             rule_status: String::new(),
             file_message: String::new(),
