@@ -11,6 +11,7 @@ use ca_core::{BoundaryMode, GridDimensions};
 
 mod computing;
 mod fire;
+mod sand;
 
 pub struct Sample {
     pub file_name: &'static str,
@@ -1364,6 +1365,7 @@ pub fn all() -> Vec<Sample> {
     });
     out.extend(computing::all());
     out.extend(fire::all());
+    out.extend(sand::all());
     for sample in &mut out {
         if let Some(notes) = notes_for(sample.file_name) {
             sample.config.rule_script = format!("{notes}{}", sample.config.rule_script);

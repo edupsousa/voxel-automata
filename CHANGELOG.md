@@ -8,9 +8,13 @@ All notable changes to this project are listed here. The format follows
 
 ### Added
 
-- Samples: Rule 110 spacetime diagram, Langton's ant, a Turing machine (4-state busy beaver),
-  an Abelian sandpile, the Ising model, an HPP lattice gas, a spatial prisoner's dilemma and an
-  odd-even sorting network, a 2D fire and a 3D bonfire. Each starts with comments on what to expect and what to tweak.
+- Samples: Rule 110 spacetime diagram, Langton's ant, a Turing machine (4-state busy beaver), an
+  Abelian sandpile, the Ising model, an HPP lattice gas, a spatial prisoner's dilemma, an
+  odd-even sorting network, a 2D fire, a 3D bonfire (the wind grows with height) and a 3D sand
+  pile with gravity (the sand sticks, then slumps in avalanches; gusts blow the falling grains).
+  Each starts with comments on what to expect and what to tweak.
+- Docs: how an early exit for empty cells keeps the empty-region speedup in rules that use
+  positions or random numbers.
 
 ### Changed
 
