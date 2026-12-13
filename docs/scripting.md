@@ -141,15 +141,16 @@ car and the cell it moves into, both call `random_at` on the same target instead
 
 ```rhai
 // Forest fire: 0 empty, 1 tree, 2 burning.
+const GROWTH = 0.01;        // chance an empty cell grows a tree
+const LIGHTNING = 0.00005;  // chance a tree is struck
+
 fn step(ctx) {
-    let growth = 0.01;       // chance an empty cell grows a tree
-    let lightning = 0.00005; // chance a tree is struck
     let s = ctx.state();
     if s == 2 { 0 }
     else if s == 1 {
-        if ctx.count_moore_2d(2) > 0 || ctx.chance(lightning) { 2 } else { 1 }
+        if ctx.count_moore_2d(2) > 0 || ctx.chance(LIGHTNING) { 2 } else { 1 }
     }
-    else if ctx.chance(growth) { 1 } else { 0 }
+    else if ctx.chance(GROWTH) { 1 } else { 0 }
 }
 ```
 
@@ -201,6 +202,37 @@ fn step(ctx) {
 - Arrays exist (`[1, 2, 3]`, `a[i]`, `a.len()`), strings too, but rarely help in a rule.
 - Comments: `// line` and `/* block */`.
 
+### Constants
+
+A `const` at the top level of the script, outside any function, is visible by name in `step` and
+in every helper. Use it for tunable numbers and lookup tables, so they sit at the top of the file.
+
+```rhai
+// Tunables and state names up front.
+const GROWTH = 0.01;        // chance an empty cell grows a tree
+const LIGHTNING = 0.00005;  // chance a tree is struck
+const BURNING = 2;          // state of a burning tree
+
+fn step(ctx) {
+    let s = ctx.state();
+    if s == BURNING { 0 }
+    else if s == 1 {
+        if ctx.count_moore_2d(BURNING) > 0 || ctx.chance(LIGHTNING) { BURNING } else { 1 }
+    }
+    else if ctx.chance(GROWTH) { 1 } else { 0 }
+}
+```
+
+- A constant's value may be any expression, including loops and calls to your own helper
+  functions. It is worked out **once**, when the script is compiled, so it cannot use `ctx`
+  or anything else that depends on a cell.
+- Constants are read-only, and a local variable or parameter with the same name hides them.
+- Only `const` is shared. A top-level `let` is scratch space for working out constants and is
+  not visible inside functions.
+- The same 5000-operation budget applies to the top-level statements as a whole.
+- Arrays work as lookup tables (`const COST = [1, 2, 4];`), but reading one copies it, so keep
+  them small.
+
 ### Bit flags
 
 A state can hold several yes/no flags, one per bit. Test with `&`, set by adding the bit value.
@@ -223,10 +255,11 @@ want to see are drawn.
 
 ### Things that differ from what you may expect
 
-- **Functions cannot see global variables or constants.** Put tunable numbers at the top of
-  `step` as `let` variables, or pass them as arguments.
+- **Functions cannot see top-level `let` variables.** Use a top-level [`const`](#constants)
+  instead, or put the number inside `step`, or pass it as an argument.
 - **No maps** (`#{ ... }`), **no `eval`**, **no `import`**, no printing and no file access.
-- Top-level statements outside functions do not run. Only `fn` definitions are used.
+- Top-level statements run once, when the script is compiled, with no access to `ctx`. Only the
+  `const`s they define stay visible to your functions; everything else they do is discarded.
 - An `if` used as the last expression needs both branches, or the result is `()` (nothing),
   which counts as an error. Return a value on every path.
 
@@ -299,22 +332,23 @@ fn step(ctx) {
 
 ```rhai
 // 1 susceptible, 2 infected, 3 recovered and immune. Immunity fades over time.
+const INFECT = 0.18;
+const RECOVER = 0.2;
+const FADE = 0.04;
+
 fn step(ctx) {
-    let infect = 0.18;
-    let recover = 0.2;
-    let fade = 0.04;
     let s = ctx.state();
     if s == 1 {
         let n = ctx.count_moore_2d(2);
         let i = 0;
         while i < n {
-            if ctx.chance(infect) { return 2; }
+            if ctx.chance(INFECT) { return 2; }
             i += 1;
         }
         1
     }
-    else if s == 2 { if ctx.chance(recover) { 3 } else { 2 } }
-    else if s == 3 { if ctx.chance(fade) { 1 } else { 3 } }
+    else if s == 2 { if ctx.chance(RECOVER) { 3 } else { 2 } }
+    else if s == 3 { if ctx.chance(FADE) { 1 } else { 3 } }
     else { 0 }
 }
 ```
@@ -374,19 +408,20 @@ fn speed_after(s, gap) {
     if a > gap { gap } else { a }
 }
 
+const DAWDLE = 0.25;
+
 fn step(ctx) {
-    let dawdle = 0.25;
     let s = ctx.state();
     if s == 0 {
         let k = ctx.distance_to(-1, 0, 0, 5);          // distance to the car behind
         if k > 5 { return 0; }
         let gap = k + ctx.distance_to(1, 0, 0, 5) - 1; // free cells ahead of that car
         let a = speed_after(ctx.neighbor(-k, 0, 0), gap);
-        if a > 0 && ctx.random_at(-k, 0, 0) < dawdle { a -= 1; }
+        if a > 0 && ctx.random_at(-k, 0, 0) < DAWDLE { a -= 1; }
         return if a == k { 1 + a } else { 0 };
     }
     let a = speed_after(s, ctx.distance_to(1, 0, 0, 5) - 1);
-    if a > 0 && ctx.random_at(0, 0, 0) < dawdle { a -= 1; }
+    if a > 0 && ctx.random_at(0, 0, 0) < DAWDLE { a -= 1; }
     if a == 0 { 1 } else { 0 }
 }
 ```
@@ -421,7 +456,7 @@ More complete models live in `samples/` (the highway adds lane changes to the ri
 | Message | Cause and fix |
 |---|---|
 | `script must define fn step(ctx)` | The function is missing, misspelled, or takes a different number of parameters. |
-| `Variable not found: NAME` | Functions cannot see globals. Make it a `let` inside the function or pass it in. |
+| `Variable not found: NAME` | A function cannot see a top-level `let`. Declare it as a top-level `const`, or make it a `let` inside the function. |
 | `Function not found: ...` | A misspelled method, or a wrong argument type, such as passing a float to `count_moore`. |
 | `Expression exceeds maximum complexity` | Break the expression into statements or helper functions. |
 | `Too many operations` | The 5000-operation budget ran out. Use the counters instead of long loops. |

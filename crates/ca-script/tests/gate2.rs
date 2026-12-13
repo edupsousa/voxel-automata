@@ -422,3 +422,58 @@ fn random_at_agrees_between_cells_and_generation_counts() {
         assert_eq!(sim.current()[0], g, "state written at generation {g}");
     }
 }
+
+// ---- Top-level constants ----
+
+fn run_1d(script: &str) -> Result<Vec<u8>, String> {
+    let rule = compile_rule(script).map_err(|e| e.to_string())?;
+    let mut sim = Simulation::new(dims(4, 1, 1), BoundaryMode::Toroidal).unwrap();
+    step_simulation(&mut sim, &rule).map_err(|e| e.to_string())?;
+    Ok(sim.current().to_vec())
+}
+
+#[test]
+fn constants_are_visible_in_step_and_helpers() {
+    let out =
+        run_1d("const A = 2;\nconst B = A * 3 + 1;\nfn f(x) { x + B }\nfn step(ctx) { f(1) + A }")
+            .unwrap();
+    assert_eq!(out, vec![10; 4]);
+}
+
+#[test]
+fn constants_can_be_computed_with_loops_and_functions() {
+    let script = "fn tri(n) { let t = 0; for i in 1..=n { t += i; } t }\n\
+                  const T = tri(4);\nconst LIMIT = if T > 5 { 7 } else { 1 };\n\
+                  fn step(ctx) { T + LIMIT }";
+    assert_eq!(run_1d(script).unwrap(), vec![17; 4]);
+}
+
+#[test]
+fn locals_and_parameters_shadow_constants() {
+    let out = run_1d("const K = 5;\nfn f(K) { K }\nfn step(ctx) { let K = 2; f(K) + K }").unwrap();
+    assert_eq!(out, vec![4; 4]);
+}
+
+#[test]
+fn top_level_lets_are_not_visible_to_functions() {
+    let err = run_1d("let K = 5;\nfn step(ctx) { K }").unwrap_err();
+    assert!(err.contains("Variable not found: K"), "{err}");
+    assert!(err.contains("declare it with `const`"), "{err}");
+}
+
+#[test]
+fn constants_cannot_use_the_cell_api_and_are_budgeted() {
+    let err = run_1d("const X = 1 + 1;\nconst Y = tick();\nfn step(ctx) { X }").unwrap_err();
+    assert!(err.contains("Function not found"), "{err}");
+    assert!(
+        run_1d("const S = { let i = 0; while true { i += 1; } i };\nfn step(ctx) { 0 }").is_err()
+    );
+}
+
+#[test]
+fn constants_do_not_break_the_empty_region_skip() {
+    let r = compile_rule(
+        "const N = 1;\nfn step(ctx) { if ctx.count_moore_nonzero() > N { 1 } else { 0 } }",
+    );
+    assert!(r.unwrap().is_quiescent());
+}

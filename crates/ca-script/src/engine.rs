@@ -5,7 +5,7 @@ use ca_core::grid::{BoundaryMode, GridDimensions};
 use ca_core::sim::{Simulation, StepStats};
 use rhai::module_resolvers::DummyModuleResolver;
 use rhai::packages::{Package, StandardPackage};
-use rhai::{AST, CallFnOptions, Engine, EvalAltResult, Position, Scope};
+use rhai::{AST, CallFnOptions, Engine, EvalAltResult, Module, Position, Scope, Shared};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 
@@ -86,9 +86,15 @@ pub fn create_sandboxed_engine() -> Engine {
     engine
 }
 
-fn build_engine(view: Arc<GridView>, position_flag: Option<Arc<AtomicBool>>) -> Engine {
+fn build_engine(
+    view: Arc<GridView>,
+    position_flag: Option<Arc<AtomicBool>>,
+    consts: &Shared<Module>,
+) -> Engine {
     let mut engine = create_sandboxed_engine();
     register_api(&mut engine, view, position_flag);
+    // Makes the script's top-level constants visible by name inside every function.
+    engine.register_global_module(consts.clone());
     engine
 }
 
@@ -98,6 +104,8 @@ pub struct CompiledRule {
     source: String,
     ast: AST,
     quiescent: bool,
+    /// The script's top-level `const`s, evaluated once at compile time.
+    consts: Shared<Module>,
 }
 
 impl CompiledRule {
@@ -149,20 +157,53 @@ pub fn compile_rule(source: &str) -> Result<CompiledRule, ScriptDiagnostic> {
             column: None,
         });
     }
-    let quiescent = probe_quiescence(&ast)?;
+    let (consts, lets) = evaluate_constants(&engine, &ast)?;
+    let quiescent = probe_quiescence(&ast, &consts).map_err(|mut d| {
+        // A top-level `let` is scratch space, so a function cannot see it. Say what to do.
+        if let Some(name) = d.message.strip_prefix("Variable not found: ")
+            && lets.iter().any(|l| l == name)
+        {
+            d.message = format!("{} (declare it with `const` at the top level)", d.message);
+        }
+        d
+    })?;
     Ok(CompiledRule {
         source: source.to_string(),
         ast,
         quiescent,
+        consts,
     })
+}
+
+/// Runs the script's top-level statements once, with the usual operation budget but no cell
+/// API, and keeps every `const` they define. Plain `let`s are scratch space and are dropped
+/// (their names are returned so errors can point at them).
+fn evaluate_constants(
+    engine: &Engine,
+    ast: &AST,
+) -> Result<(Shared<Module>, Vec<String>), ScriptDiagnostic> {
+    let mut scope = Scope::new();
+    engine
+        .run_ast_with_scope(&mut scope, ast)
+        .map_err(|e| ScriptDiagnostic::from(&*e))?;
+    let mut module = Module::new();
+    let mut lets = Vec::new();
+    for (name, is_const, value) in scope.iter() {
+        if is_const {
+            module.set_var(name, value);
+        } else {
+            lets.push(name.to_string());
+        }
+    }
+    Ok((module.into(), lets))
 }
 
 /// Evaluates the rule on an empty context (state 0, all neighbors dead).
 /// `Ok(true)` only if the result is 0 and the rule never consulted its position,
 /// which makes skipping dead regions safe. Errors here mean the rule is invalid.
-fn probe_quiescence(ast: &AST) -> Result<bool, ScriptDiagnostic> {
+fn probe_quiescence(ast: &AST, consts: &Shared<Module>) -> Result<bool, ScriptDiagnostic> {
     let flag = Arc::new(AtomicBool::new(false));
-    let engine = build_engine(empty_view(), Some(Arc::clone(&flag)));
+    let engine = build_engine(empty_view(), Some(Arc::clone(&flag)), consts);
     let ctx = CellContext {
         x: 1,
         y: 1,
@@ -186,7 +227,7 @@ pub fn step_simulation(
         sim.shared_current(),
         sim.generation(),
     ));
-    let engine = build_engine(view, None);
+    let engine = build_engine(view, None, &rule.consts);
     let ast = &rule.ast;
     let result = sim.step_parallel(rule.quiescent, |x, y, z, state| {
         let ctx = CellContext {
