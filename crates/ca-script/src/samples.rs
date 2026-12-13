@@ -987,7 +987,7 @@ pub fn all() -> Vec<Sample> {
     out.push(Sample {
         file_name: "rain.caconf",
         title: "3D rain",
-        description: "Patchy clouds release raindrops. Dry ground soaks them up; once it is wet, water runs downhill and floods over the rims of basins.",
+        description: "Patchy clouds release raindrops. Dry ground soaks them up and the moisture seeps into deeper and neighboring soil, which then absorbs less. Once the soil is wet, water runs downhill and floods over the rims of basins. Darker brown is wetter soil.",
         config: config(Spec {
             dims: dr,
             boundary: BoundaryMode::Bounded { border_state: 3 },
