@@ -12,6 +12,17 @@ All notable changes to this project are listed here. The format follows
   an Abelian sandpile, the Ising model, an HPP lattice gas, a spatial prisoner's dilemma and an
   odd-even sorting network, a 2D fire and a 3D bonfire. Each starts with comments on what to expect and what to tweak.
 
+### Changed
+
+- The simulation hands out work in smaller chunks, so rules that are slow per cell now use all
+  the CPU cores on small grids (the lattice gas and prisoner's dilemma samples are 2 to 3 times
+  faster, the 3D bonfire about 8 times faster together with its early exit).
+
+### Fixed
+
+- The prisoner's dilemma sample ignored a cell's own score when picking the best neighbor, and
+  was close to the 5000 operation limit. It now follows the Nowak and May rule and runs faster.
+
 ## [0.2.1] - 2026-12-13
 
 ### Fixed

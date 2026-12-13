@@ -146,7 +146,7 @@ impl Simulation {
             .par_chunks_exact_mut(w)
             .zip(cur.par_chunks_exact(w))
             .enumerate()
-            .with_min_len((4096 / w).max(1))
+            .with_min_len((256 / w).max(1))
             .try_for_each(|(row, (out, src))| {
                 let (z, y) = (row / h, row % h);
                 for (x, (slot, &state)) in out.iter_mut().zip(src).enumerate() {

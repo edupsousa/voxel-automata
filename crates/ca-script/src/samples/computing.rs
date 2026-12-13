@@ -323,39 +323,38 @@ const DILEMMA: &str = r#"// Spatial prisoner's dilemma (Nowak and May). Every ce
 //
 // Expect: one defector in a field of cooperators. The picture grows into a symmetric,
 // kaleidoscope-like pattern. Green and yellow cells keep flickering at the edge: defectors and
-// cooperators never settle.
+// cooperators never settle. From a random start, about 32% of the cells end up cooperating.
 //
 // Tweak: B is the temptation in twentieths: 37 means 1.85. Below 36 (1.8) cooperators win
 // everywhere; between 36 and 40 you get the kaleidoscope; above 40 defectors take over.
 const B = 37;
 
-fn coop(s) { if s == 1 || s == 3 { 1 } else { 0 } }
-
 fn step(ctx) {
-    // Read the 5x5 block once. c[(dy+2)*5 + dx+2] is 1 for a cooperator.
+    // Read the 5x5 block once: c[(dy+2)*5 + dx+2] is 1 for a cooperator (states 1 and 3 are odd).
     let c = [];
     for dy in -2..3 {
-        for dx in -2..3 { c.push(coop(ctx.neighbor(dx, dy, 0))); }
+        for dx in -2..3 { c.push(ctx.neighbor(dx, dy, 0) & 1); }
     }
-    // Score of the player at block position (px, py): its payoff against its own 3x3.
+    // Cooperators in each 3-wide slice of the block, then in each 3x3 block (nc[py*3+px] is for
+    // the player at offset (px-1, py-1), counting that player itself).
+    let row = [];
+    for r in 0..5 {
+        for i in 0..3 { row.push(c[r * 5 + i] + c[r * 5 + i + 1] + c[r * 5 + i + 2]); }
+    }
+    // Look at this cell first, then its 8 neighbors; a neighbor must score strictly more to win.
     let best = c[12];
-    let best_score = -1;
+    let best_score = (row[4] + row[7] + row[10]) * if best == 1 { 20 } else { B };
     for k in 0..9 {
-        let px = 1 + k % 3;
-        let py = 1 + k / 3;
-        let n = 0;
-        for dy in -1..2 {
-            for dx in -1..2 { n += c[(py + dy) * 5 + px + dx]; }
-        }
-        let score = n * if c[py * 5 + px] == 1 { 20 } else { B };
-        let own = k == 4;
-        if (own && best_score < 0) || (!own && score > best_score) {
-            best = c[py * 5 + px];
-            best_score = score;
+        if k != 4 {
+            let strategy = c[(k / 3 + 1) * 5 + k % 3 + 1];
+            let score = (row[k] + row[k + 3] + row[k + 6]) * if strategy == 1 { 20 } else { B };
+            if score > best_score {
+                best = strategy;
+                best_score = score;
+            }
         }
     }
-    let was = c[12];
-    if was == 1 { if best == 1 { 1 } else { 4 } } else if best == 1 { 3 } else { 2 }
+    if c[12] == 1 { if best == 1 { 1 } else { 4 } } else if best == 1 { 3 } else { 2 }
 }
 "#;
 
