@@ -19,7 +19,7 @@ live cell as a voxel. It runs on Linux and Windows.
 - **Color mapping.** Give each state its own color, use a gradient, or hide states you do not want to see.
 - **Slice isolation** cuts the grid on any axis to see inside it.
 - **Save everything.** `.caconf` stores a full setup: rule, grid, seed, colors, camera and the initial state.
-- **35 ready-made samples**: Game of Life and relatives, Wireworld, Langton's ant, a Turing machine, a sandpile, forest fire, epidemic, rain, clouds and more.
+- **36 ready-made samples**: Game of Life and relatives, Wireworld, Langton's ant, a Turing machine, a sandpile, forest fire, epidemic, rain, clouds and more.
 
 ![The workbench: grid, seed and slice controls on the left, the 3D view in the middle, the rule editor below, and color and file controls on the right](docs/img/rain.png)
 
@@ -114,7 +114,7 @@ the app with `--config`.
 | 3D Life | rules 5766 and 4555 |
 | 3D Generations | crystal growth, clouds, pyroclastic, amoeba |
 | 3D natural models | rain, cloud formation, flood, snow globe (tilts with the camera) |
-| Traffic | multi-lane highway (Nagel-Schreckenberg), grid traffic (Biham-Middleton-Levine) |
+| Traffic | multi-lane highway (Nagel-Schreckenberg), highway with trucks and breakdowns, grid traffic (Biham-Middleton-Levine) |
 
 The samples are generated from code. To rebuild them, run
 `cargo run -p ca-script --example gen_samples -- samples`.

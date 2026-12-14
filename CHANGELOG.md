@@ -4,6 +4,15 @@ All notable changes to this project are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/) (before 1.0, a minor bump may break things).
 
+## [Unreleased]
+
+### Added
+
+- Sample: a highway with trucks and breakdowns (`traffic_highway_complex`). Slower trucks keep
+  out of the two left lanes, vehicles overtake on the left and drift back right, drivers ease
+  off for slower traffic in the left lane, and now and then a vehicle breaks down and blocks its
+  lane until it is fixed.
+
 ## [0.3.0] - 2026-12-13
 
 ### Added
@@ -87,6 +96,7 @@ All notable changes to this project are listed here. The format follows
 First release: Rhai rule scripts, a parallel 3D cellular automata engine, a voxel renderer, and
 sample configurations.
 
+[Unreleased]: https://github.com/edupsousa/voxel-automata/compare/v0.3.0...HEAD
 [0.3.0]: https://github.com/edupsousa/voxel-automata/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/edupsousa/voxel-automata/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/edupsousa/voxel-automata/compare/v0.1.1...v0.2.0
